@@ -3,7 +3,10 @@ use rusqlite::Connection;
 use std::{path::Path, sync::Mutex};
 
 /// Ordered; index + 1 is the schema version stored in `PRAGMA user_version`.
-const MIGRATIONS: &[&str] = &[include_str!("migrations/001_init.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/001_init.sql"),
+    include_str!("migrations/002_workspace_ui.sql"),
+];
 
 pub struct Db(pub Mutex<Connection>);
 

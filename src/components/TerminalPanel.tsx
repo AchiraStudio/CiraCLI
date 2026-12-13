@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage, TerminalInfo } from "../api";
 import TerminalView from "./TerminalView";
 
-export default function TerminalPanel({ projectId }: { projectId: string }) {
+export default function TerminalPanel({ projectId }: { projectId: string | null }) {
   const [tabs, setTabs] = useState<TerminalInfo[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [exited, setExited] = useState<Record<string, number | null>>({});
@@ -61,7 +61,12 @@ export default function TerminalPanel({ projectId }: { projectId: string }) {
       </div>
       {error && <div className="banner error">{error}</div>}
       <div className="terminal-area">
-        {tabs.length === 0 && <div className="tree-note">No terminals. Press + to start one in the project folder.</div>}
+        {tabs.length === 0 && (
+          <div className="empty-box">
+            No terminals open. Press <strong>+</strong> to launch an interactive shell
+            {projectId ? " in this project folder." : " in your home folder."}
+          </div>
+        )}
         {tabs.map((t) => (
           <TerminalView key={t.id} id={t.id} active={t.id === active} onExit={onExit} />
         ))}

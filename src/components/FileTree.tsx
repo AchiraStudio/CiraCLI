@@ -1,24 +1,47 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage, FileEntry } from "../api";
 
-function Node({ projectId, entry }: { projectId: string; entry: FileEntry }) {
+interface Props {
+  projectId: string;
+  onSelectFile?: (relPath: string) => void;
+}
+
+function Node({
+  projectId,
+  entry,
+  onSelectFile,
+}: {
+  projectId: string;
+  entry: FileEntry;
+  onSelectFile?: (relPath: string) => void;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <li>
       <button
         className="tree-row"
-        onClick={() => entry.isDir && setOpen((o) => !o)}
-        disabled={!entry.isDir}
+        onClick={() => {
+          if (entry.isDir) setOpen((o) => !o);
+          else onSelectFile?.(entry.relPath);
+        }}
       >
         <span className="tree-icon">{entry.isDir ? (open ? "\u25BE" : "\u25B8") : "\u00B7"}</span>
-        {entry.name}
+        <span>{entry.name}</span>
       </button>
-      {open && <Dir projectId={projectId} rel={entry.relPath} />}
+      {open && <Dir projectId={projectId} rel={entry.relPath} onSelectFile={onSelectFile} />}
     </li>
   );
 }
 
-function Dir({ projectId, rel }: { projectId: string; rel: string }) {
+function Dir({
+  projectId,
+  rel,
+  onSelectFile,
+}: {
+  projectId: string;
+  rel: string;
+  onSelectFile?: (relPath: string) => void;
+}) {
   const [entries, setEntries] = useState<FileEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -34,12 +57,12 @@ function Dir({ projectId, rel }: { projectId: string; rel: string }) {
   return (
     <ul className="tree">
       {entries.map((e) => (
-        <Node key={e.relPath} projectId={projectId} entry={e} />
+        <Node key={e.relPath} projectId={projectId} entry={e} onSelectFile={onSelectFile} />
       ))}
     </ul>
   );
 }
 
-export default function FileTree({ projectId }: { projectId: string }) {
-  return <Dir projectId={projectId} rel="" />;
+export default function FileTree({ projectId, onSelectFile }: Props) {
+  return <Dir projectId={projectId} rel="" onSelectFile={onSelectFile} />;
 }

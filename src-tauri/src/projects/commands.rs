@@ -1,4 +1,4 @@
-use super::service::{self, FileEntry, Project, ProjectPatch};
+use super::service::{self, FileEntry, FilePreview, GitChangeItem, Project, ProjectPatch, ProjectStats};
 use crate::app::errors::AppResult;
 use crate::database::Db;
 use std::path::Path;
@@ -33,4 +33,22 @@ pub async fn project_remove(db: State<'_, Db>, id: String) -> AppResult<()> {
 pub async fn project_list_dir(db: State<'_, Db>, id: String, rel: String) -> AppResult<Vec<FileEntry>> {
     let project = service::get(&db.0.lock().unwrap(), &id)?;
     service::list_dir(Path::new(&project.root), &rel)
+}
+
+#[tauri::command]
+pub async fn project_read_file(db: State<'_, Db>, id: String, rel: String) -> AppResult<FilePreview> {
+    let project = service::get(&db.0.lock().unwrap(), &id)?;
+    service::read_file_preview(Path::new(&project.root), &rel)
+}
+
+#[tauri::command]
+pub async fn project_stats(db: State<'_, Db>, id: String) -> AppResult<ProjectStats> {
+    let project = service::get(&db.0.lock().unwrap(), &id)?;
+    service::project_stats(Path::new(&project.root))
+}
+
+#[tauri::command]
+pub async fn project_git_status(db: State<'_, Db>, id: String) -> AppResult<Vec<GitChangeItem>> {
+    let project = service::get(&db.0.lock().unwrap(), &id)?;
+    service::git_status(Path::new(&project.root))
 }

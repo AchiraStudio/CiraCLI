@@ -33,6 +33,31 @@ pub struct FileEntry {
     pub is_dir: bool,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilePreview {
+    pub rel_path: String,
+    pub content: String,
+    pub size_bytes: u64,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectStats {
+    pub file_count: usize,
+    pub dir_count: usize,
+    pub git_branch: Option<String>,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitChangeItem {
+    pub rel_path: String,
+    pub status: String,
+}
+
 const COLS: &str = "id, name, root, pinned, is_git, instructions, created_at, last_opened_at";
 
 fn map(r: &Row) -> rusqlite::Result<Project> {
@@ -184,6 +209,127 @@ pub fn list_dir(root: &Path, rel: &str) -> AppResult<Vec<FileEntry>> {
     }
     out.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     Ok(out)
+}
+
+fn resolve_rel_file(root: &Path, rel: &str) -> AppResult<(PathBuf, String)> {
+    let rel_path = Path::new(rel);
+    if rel_path.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err(AppError::Invalid("path must be a relative file inside the project".into()));
+    }
+    if rel_path.file_name().is_some_and(|n| is_sensitive(&n.to_string_lossy())) {
+        return Err(AppError::Invalid("sensitive credential files are hidden from preview".into()));
+    }
+    let root = canonical_dir(root)?;
+    let full = root
+        .join(rel_path)
+        .canonicalize()
+        .map_err(|_| AppError::NotFound(format!("file {rel}")))?;
+    let clean = match full.to_string_lossy().strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+        _ => full,
+    };
+    if !clean.starts_with(&root) || !clean.is_file() {
+        return Err(AppError::Invalid("path must be a file inside the project".into()));
+    }
+    let norm = clean.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+    Ok((clean, norm))
+}
+
+const PREVIEW_MAX_BYTES: usize = 128 * 1024;
+
+pub fn read_file_preview(root: &Path, rel: &str) -> AppResult<FilePreview> {
+    let (full, rel_path) = resolve_rel_file(root, rel)?;
+    let meta = std::fs::metadata(&full)?;
+    let size_bytes = meta.len();
+    let bytes = std::fs::read(&full)?;
+    let truncated = bytes.len() > PREVIEW_MAX_BYTES;
+    let slice = if truncated { &bytes[..PREVIEW_MAX_BYTES] } else { &bytes };
+    let content = std::str::from_utf8(slice)
+        .map(|s| s.to_string())
+        .map_err(|_| AppError::Invalid("binary file cannot be previewed as text".into()))?;
+    Ok(FilePreview { rel_path, content, size_bytes, truncated })
+}
+
+pub fn git_branch(root: &Path) -> Option<String> {
+    let head = std::fs::read_to_string(root.join(".git/HEAD")).ok()?;
+    let trimmed = head.trim();
+    if let Some(rest) = trimmed.strip_prefix("ref: refs/heads/") {
+        Some(rest.to_string())
+    } else if !trimmed.is_empty() {
+        Some(trimmed.chars().take(8).collect())
+    } else {
+        None
+    }
+}
+
+pub fn project_stats(root: &Path) -> AppResult<ProjectStats> {
+    let root = canonical_dir(root)?;
+    let branch = git_branch(&root);
+    let walker = WalkBuilder::new(&root)
+        .max_depth(Some(6))
+        .hidden(false)
+        .require_git(false)
+        .filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+            !(is_sensitive(&name) || (is_dir && DENY_DIRS.contains(&name.as_ref())))
+        })
+        .build();
+    let mut file_count = 0usize;
+    let mut dir_count = 0usize;
+    let mut total_bytes = 0u64;
+    for entry in walker.flatten().skip(1).take(4000) {
+        if entry.file_type().is_some_and(|t| t.is_dir()) {
+            dir_count += 1;
+        } else {
+            file_count += 1;
+            if let Ok(m) = entry.metadata() {
+                total_bytes += m.len();
+            }
+        }
+    }
+    Ok(ProjectStats { file_count, dir_count, git_branch: branch, total_bytes })
+}
+
+pub fn git_status(root: &Path) -> AppResult<Vec<GitChangeItem>> {
+    let root = canonical_dir(root)?;
+    if !root.join(".git").exists() {
+        return Ok(Vec::new());
+    }
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(["status", "--porcelain"]).current_dir(&root);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let Ok(out) = cmd.output() else { return Ok(Vec::new()) };
+    if !out.status.success() {
+        return Ok(Vec::new());
+    }
+    let mut items = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let code = &line[..2];
+        let raw_path = line[3..].trim().trim_matches('"');
+        if raw_path.is_empty() {
+            continue;
+        }
+        let rel_path = raw_path
+            .rsplit_once(" -> ")
+            .map(|(_, dst)| dst.trim().trim_matches('"'))
+            .unwrap_or(raw_path)
+            .replace('\\', "/");
+        let status = match code.trim() {
+            "??" | "A" | "AM" => "created",
+            "D" => "deleted",
+            _ => "modified",
+        };
+        items.push(GitChangeItem { rel_path, status: status.into() });
+    }
+    Ok(items)
 }
 
 #[cfg(test)]

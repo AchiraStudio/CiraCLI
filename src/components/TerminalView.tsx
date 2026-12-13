@@ -3,9 +3,25 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { listen } from "@tauri-apps/api/event";
 import { api, ExitEvent, OutputEvent } from "../api";
+import { useStore } from "../store";
 import "@xterm/xterm/css/xterm.css";
 
 const decode = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+
+const TERM_THEMES = {
+  light: {
+    background: "#f8f9fb",
+    foreground: "#181a20",
+    cursor: "#f6821f",
+    selectionBackground: "rgba(246, 130, 31, 0.22)",
+  },
+  dark: {
+    background: "#13161f",
+    foreground: "#f3f4f6",
+    cursor: "#f6821f",
+    selectionBackground: "rgba(246, 130, 31, 0.28)",
+  },
+};
 
 interface Props {
   id: string;
@@ -17,13 +33,14 @@ export default function TerminalView({ id, active, onExit }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const fit = useRef<FitAddon | null>(null);
   const term = useRef<Terminal | null>(null);
+  const theme = useStore((s) => s.theme);
 
   useEffect(() => {
     const t = new Terminal({
       fontFamily: '"Cascadia Code", Consolas, monospace',
       fontSize: 13,
       cursorBlink: true,
-      theme: { background: "#0e0f13", foreground: "#e6e7ea" },
+      theme: TERM_THEMES[useStore.getState().theme],
     });
     const f = new FitAddon();
     t.loadAddon(f);
@@ -82,6 +99,12 @@ export default function TerminalView({ id, active, onExit }: Props) {
       t.dispose();
     };
   }, [id, onExit]);
+
+  useEffect(() => {
+    if (term.current) {
+      term.current.options.theme = TERM_THEMES[theme];
+    }
+  }, [theme]);
 
   useEffect(() => {
     if (active) {
