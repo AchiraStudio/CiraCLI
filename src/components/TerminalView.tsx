@@ -8,18 +8,19 @@ import "@xterm/xterm/css/xterm.css";
 
 const decode = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 
+// Matches --panel / --text / --accent in App.css.
 const TERM_THEMES = {
   light: {
-    background: "#f8f9fb",
-    foreground: "#181a20",
-    cursor: "#f6821f",
-    selectionBackground: "rgba(246, 130, 31, 0.22)",
+    background: "#f4ede6",
+    foreground: "#231a15",
+    cursor: "#c2540f",
+    selectionBackground: "rgba(194, 84, 15, 0.22)",
   },
   dark: {
-    background: "#13161f",
-    foreground: "#f3f4f6",
-    cursor: "#f6821f",
-    selectionBackground: "rgba(246, 130, 31, 0.28)",
+    background: "#1f1916",
+    foreground: "#f6eee8",
+    cursor: "#ff8a3d",
+    selectionBackground: "rgba(255, 138, 61, 0.28)",
   },
 };
 

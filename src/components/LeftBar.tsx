@@ -1,273 +1,363 @@
 import { useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { AnimatePresence, motion } from "motion/react";
 import {
+  Archive,
+  ArchiveRestore,
   Check,
+  ChevronRight,
+  FolderGit2,
   FolderPlus,
   MessageSquare,
   Pencil,
   Pin,
-  Plug,
   Plus,
   Search,
   Trash2,
   X,
 } from "lucide-react";
+import { Conversation, Project } from "../api";
 import { useStore } from "../store";
+import { shortProvider } from "../labels";
+import { listItem, spring } from "../ui/motion";
 
-function shortProvider(p: string) {
-  if (p === "agy") return "agy";
-  if (p === "claude_code") return "Claude";
-  if (p === "gemini_cli") return "Gemini";
-  if (p === "codex") return "Codex";
-  if (p === "opencode") return "OpenCode";
-  return p;
+const DAY = 86_400_000;
+
+function groupByDay(chats: Conversation[]) {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const groups: [string, Conversation[]][] = [
+    ["Today", []],
+    ["Yesterday", []],
+    ["Earlier", []],
+  ];
+  for (const c of chats) {
+    const at = new Date(c.updatedAt).getTime();
+    const i = at >= today.getTime() ? 0 : at >= today.getTime() - DAY ? 1 : 2;
+    groups[i][1].push(c);
+  }
+  return groups.filter(([, list]) => list.length > 0);
+}
+
+/** The highlight slides between rows instead of jumping. */
+const Highlight = ({ id }: { id: string }) => (
+  <motion.span layoutId={id} className="row-highlight" transition={spring} />
+);
+
+function Confirm({ text, action, onYes, onNo }: { text: string; action: string; onYes: () => void; onNo: () => void }) {
+  return (
+    <div
+      className="row-confirm"
+      role="alertdialog"
+      aria-label={text}
+      onKeyDown={(e) => e.key === "Escape" && onNo()}
+    >
+      <span>{text}</span>
+      <div>
+        <button type="button" className="chip-btn" autoFocus onClick={onNo}>
+          Keep
+        </button>
+        <button type="button" className="chip-btn danger" onClick={onYes}>
+          {action}
+        </button>
+      </div>
+    </div>
+  );
 }
 
 export default function LeftBar() {
   const {
     bootstrapping,
+    loadingChats,
     projects,
     selectedProjectId,
-    registerProject,
+    openFolder,
     selectProject,
     updateProject,
     removeProject,
     conversations,
     selectedConversationId,
+    runningId,
     newChat,
     selectConversation,
     renameConversation,
+    archiveConversation,
     deleteConversation,
-    providers,
-    setCenterView,
-    mcpServers,
+    setPalette,
   } = useStore();
 
   const [query, setQuery] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
   const q = query.trim().toLowerCase();
 
-  async function handleOpenFolder() {
-    const path = await open({ directory: true, multiple: false, title: "Open project folder" });
-    if (typeof path === "string") await registerProject(path);
-  }
+  const project = projects.find((p) => p.id === selectedProjectId);
+  const shownProjects = projects
+    .filter((p) => !q || p.name.toLowerCase().includes(q) || p.root.toLowerCase().includes(q))
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned));
+  const matching = conversations.filter(
+    (c) => !q || c.title.toLowerCase().includes(q) || c.provider.toLowerCase().includes(q),
+  );
+  const live = matching.filter((c) => !c.archived);
+  const archived = matching.filter((c) => c.archived);
 
   async function commitRename(id: string) {
     if (editTitle.trim()) await renameConversation(id, editTitle);
     setEditingId(null);
   }
 
-  const filteredProjects = projects.filter(
-    (p) => !q || p.name.toLowerCase().includes(q) || p.root.toLowerCase().includes(q),
+  const projectRow = (p: Project) => (
+    <motion.li key={p.id} layout="position" {...listItem}>
+      {confirmId === p.id ? (
+        <Confirm
+          text={`Remove ${p.name} and its chats? Files stay on disk.`}
+          action="Remove"
+          onNo={() => setConfirmId(null)}
+          onYes={() => removeProject(p.id)}
+        />
+      ) : (
+        <div className={p.id === selectedProjectId ? "mod-row active" : "mod-row"}>
+          {p.id === selectedProjectId && <Highlight id="workspace-row" />}
+          <button
+            type="button"
+            className="mod-row-main"
+            onClick={() => selectProject(p.id)}
+            aria-current={p.id === selectedProjectId || undefined}
+            title={p.root}
+          >
+            <span className="chat-row-top">
+              <FolderGit2 size={13} aria-hidden="true" className="row-icon" />
+              <span className="mod-row-title">{p.name}</span>
+            </span>
+          </button>
+          <div className="mod-row-actions">
+            <button
+              type="button"
+              className={p.pinned ? "mini-icon pinned" : "mini-icon"}
+              aria-label={p.pinned ? `Unpin ${p.name}` : `Pin ${p.name}`}
+              aria-pressed={p.pinned}
+              onClick={() => updateProject(p.id, { pinned: !p.pinned })}
+            >
+              <Pin size={12} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="mini-icon danger"
+              aria-label={`Remove ${p.name}`}
+              onClick={() => setConfirmId(p.id)}
+            >
+              <X size={12} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+    </motion.li>
   );
-  const pinned = filteredProjects.filter((p) => p.pinned);
-  const recent = filteredProjects.filter((p) => !p.pinned);
 
-  const filteredChats = conversations.filter(
-    (c) => !q || c.title.toLowerCase().includes(q) || c.provider.toLowerCase().includes(q),
-  );
-
-  const installedCount = providers.filter((p) => p.installed).length;
-  const activeMcps = mcpServers.filter((m) => m.enabled).length;
-
-  const renderProjectRow = (p: (typeof projects)[number]) => (
-    <li key={p.id} className={p.id === selectedProjectId ? "mod-row active" : "mod-row"}>
-      <button
-        type="button"
-        className="mod-row-main"
-        onClick={() => selectProject(p.id)}
-        title={p.root}
-      >
-        <span className="mod-row-title">{p.name}</span>
-        <span className="mod-row-sub">{p.root}</span>
-      </button>
-      <div className="mod-row-actions">
-        <button
-          type="button"
-          className={`mini-icon ${p.pinned ? "pinned" : ""}`}
-          aria-label={p.pinned ? `Unpin ${p.name}` : `Pin ${p.name}`}
-          onClick={() => updateProject(p.id, { pinned: !p.pinned })}
+  const chatRow = (c: Conversation) => (
+    <motion.li key={c.id} layout="position" {...listItem}>
+      {confirmId === c.id ? (
+        <Confirm
+          text={`Delete "${c.title}"? This cannot be undone.`}
+          action="Delete"
+          onNo={() => setConfirmId(null)}
+          onYes={() => deleteConversation(c.id)}
+        />
+      ) : editingId === c.id ? (
+        <form
+          className="inline-rename"
+          onSubmit={(e) => {
+            e.preventDefault();
+            commitRename(c.id);
+          }}
         >
-          <Pin size={12} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="mini-icon danger"
-          aria-label={`Remove ${p.name}`}
-          onClick={() => removeProject(p.id)}
-        >
-          <X size={12} aria-hidden="true" />
-        </button>
-      </div>
-    </li>
-  );
-
-  return (
-    <aside className="left-bar" aria-label="Projects and chat history">
-      <div className="left-top">
-        <div className="search-field">
-          <label htmlFor="left-search" className="sr-only">
-            Search chats and projects
+          <label htmlFor={`rename-${c.id}`} className="sr-only">
+            Chat title
           </label>
-          <Search size={13} aria-hidden="true" className="muted-icon" />
           <input
-            id="left-search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter chats or projects..."
+            id={`rename-${c.id}`}
+            value={editTitle}
+            onChange={(e) => setEditTitle(e.target.value)}
+            autoFocus
+            onKeyDown={(e) => e.key === "Escape" && setEditingId(null)}
           />
-          {query && (
+          <button type="submit" className="mini-icon" aria-label="Save title">
+            <Check size={13} aria-hidden="true" />
+          </button>
+        </form>
+      ) : (
+        <div className={c.id === selectedConversationId ? "mod-row active" : "mod-row"}>
+          {c.id === selectedConversationId && <Highlight id="chat-row" />}
+          <button
+            type="button"
+            className="mod-row-main"
+            onClick={() => selectConversation(c.id)}
+            aria-current={c.id === selectedConversationId || undefined}
+            title={c.title}
+          >
+            <span className="mod-row-title">{c.title}</span>
+            <span className="chat-row-meta">
+              <span>{shortProvider(c.provider)}</span>
+              <span>{c.id === runningId ? "working..." : `${c.messageCount} messages`}</span>
+            </span>
+          </button>
+          <div className="mod-row-actions">
             <button
               type="button"
               className="mini-icon"
-              onClick={() => setQuery("")}
-              aria-label="Clear search"
+              aria-label={`Rename ${c.title}`}
+              title="Rename"
+              onClick={() => {
+                setEditingId(c.id);
+                setEditTitle(c.title);
+              }}
             >
+              <Pencil size={12} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="mini-icon"
+              aria-label={`${c.archived ? "Restore" : "Archive"} ${c.title}`}
+              title={c.archived ? "Restore" : "Archive"}
+              onClick={() => archiveConversation(c.id, !c.archived)}
+            >
+              {c.archived ? <ArchiveRestore size={12} aria-hidden="true" /> : <Archive size={12} aria-hidden="true" />}
+            </button>
+            <button
+              type="button"
+              className="mini-icon danger"
+              aria-label={`Delete ${c.title}`}
+              title="Delete"
+              onClick={() => setConfirmId(c.id)}
+            >
+              <Trash2 size={12} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+    </motion.li>
+  );
+
+  const skeleton = (
+    <div className="skeleton" role="status">
+      <span className="sr-only">Loading</span>
+      <i />
+      <i />
+      <i />
+    </div>
+  );
+
+  return (
+    <aside className="left-bar" aria-label="Workspaces and chats">
+      <div className="left-top">
+        <button type="button" className="new-chat-btn" onClick={newChat}>
+          <Plus size={15} aria-hidden="true" />
+          <span>New chat</span>
+          <kbd>Ctrl N</kbd>
+        </button>
+
+        <div className="search-field">
+          <label htmlFor="left-search" className="sr-only">
+            Filter chats and projects
+          </label>
+          <Search size={13} aria-hidden="true" className="muted-icon" />
+          <input id="left-search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter" />
+          {query && (
+            <button type="button" className="mini-icon" onClick={() => setQuery("")} aria-label="Clear filter">
               <X size={12} aria-hidden="true" />
             </button>
           )}
         </div>
-
-        <button type="button" className="new-chat-btn" onClick={newChat}>
-          <Plus size={15} aria-hidden="true" />
-          <span>New chat</span>
-        </button>
       </div>
 
       <div className="left-scroll">
-        <section className="panel-module">
+        <section className="side-section">
           <div className="module-head">
-            <h2 className="module-title">Projects</h2>
-            <button
-              type="button"
-              className="chip-btn"
-              onClick={handleOpenFolder}
-              title="Open project folder"
-            >
+            <h2 className="module-title">Workspaces</h2>
+            <button type="button" className="chip-btn" onClick={openFolder} title="Open a folder as a project">
               <FolderPlus size={12} aria-hidden="true" />
               <span>Open</span>
             </button>
           </div>
 
-          {bootstrapping ? (
-            <div className="module-empty">Loading projects...</div>
-          ) : filteredProjects.length === 0 ? (
-            <div className="module-empty">
-              {q ? "No matching projects." : "No projects open yet. Click Open to register a folder."}
-            </div>
-          ) : (
-            <ul className="mod-list">
-              {pinned.map(renderProjectRow)}
-              {recent.map(renderProjectRow)}
-            </ul>
-          )}
+          <ul className="mod-list">
+            <li>
+              <div className={selectedProjectId === null ? "mod-row active" : "mod-row"}>
+                {selectedProjectId === null && <Highlight id="workspace-row" />}
+                <button
+                  type="button"
+                  className="mod-row-main"
+                  onClick={() => selectProject(null)}
+                  aria-current={selectedProjectId === null || undefined}
+                >
+                  <span className="chat-row-top">
+                    <MessageSquare size={13} aria-hidden="true" className="row-icon" />
+                    <span className="mod-row-title">General chat</span>
+                    <span className="popover-tag">no folder</span>
+                  </span>
+                </button>
+              </div>
+            </li>
+            <AnimatePresence initial={false}>{shownProjects.map(projectRow)}</AnimatePresence>
+          </ul>
+          {bootstrapping
+            ? skeleton
+            : shownProjects.length === 0 && (
+                <div className="module-empty">
+                  {q ? "No matching projects." : "Open a folder to let an agent work on it."}
+                </div>
+              )}
         </section>
 
-        <section className="panel-module">
+        <section className="side-section">
           <div className="module-head">
-            <h2 className="module-title">Past Chats</h2>
-            <span className="module-count">{filteredChats.length}</span>
+            <h2 className="module-title">Chats in {project ? project.name : "General"}</h2>
           </div>
 
-          {bootstrapping ? (
-            <div className="module-empty">Loading conversations...</div>
-          ) : filteredChats.length === 0 ? (
+          {bootstrapping || loadingChats ? (
+            skeleton
+          ) : live.length === 0 ? (
             <div className="module-empty">
-              {q ? "No matching chats." : "No conversations yet. Start a new chat above."}
+              {q ? "No matching chats." : "No chats here yet. Your first message starts one."}
             </div>
           ) : (
-            <ul className="mod-list">
-              {filteredChats.map((c) => {
-                const isEditing = editingId === c.id;
-                return (
-                  <li
-                    key={c.id}
-                    className={c.id === selectedConversationId ? "mod-row active" : "mod-row"}
-                  >
-                    {isEditing ? (
-                      <form
-                        className="inline-rename"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          commitRename(c.id);
-                        }}
-                      >
-                        <label htmlFor={`rename-${c.id}`} className="sr-only">
-                          Chat title
-                        </label>
-                        <input
-                          id={`rename-${c.id}`}
-                          value={editTitle}
-                          onChange={(e) => setEditTitle(e.target.value)}
-                          autoFocus
-                          onKeyDown={(e) => {
-                            if (e.key === "Escape") setEditingId(null);
-                          }}
-                        />
-                        <button type="submit" className="mini-icon" aria-label="Save title">
-                          <Check size={12} aria-hidden="true" />
-                        </button>
-                      </form>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          className="mod-row-main"
-                          onClick={() => selectConversation(c.id)}
-                          title={c.title}
-                        >
-                          <span className="chat-row-top">
-                            <MessageSquare size={12} aria-hidden="true" className="muted-icon" />
-                            <span className="mod-row-title">{c.title}</span>
-                          </span>
-                          <span className="chat-row-meta">
-                            <span className="tiny-tag">{shortProvider(c.provider)}</span>
-                            <span>{c.messageCount} msgs</span>
-                          </span>
-                        </button>
-                        <div className="mod-row-actions">
-                          <button
-                            type="button"
-                            className="mini-icon"
-                            aria-label={`Rename ${c.title}`}
-                            onClick={() => {
-                              setEditingId(c.id);
-                              setEditTitle(c.title);
-                            }}
-                          >
-                            <Pencil size={12} aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            className="mini-icon danger"
-                            aria-label={`Delete ${c.title}`}
-                            onClick={() => deleteConversation(c.id)}
-                          >
-                            <Trash2 size={12} aria-hidden="true" />
-                          </button>
-                        </div>
-                      </>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
+            groupByDay(live).map(([label, chats]) => (
+              <div key={label}>
+                <h3 className="day-label">{label}</h3>
+                <ul className="mod-list">
+                  <AnimatePresence initial={false}>{chats.map(chatRow)}</AnimatePresence>
+                </ul>
+              </div>
+            ))
+          )}
+
+          {archived.length > 0 && (
+            <>
+              <button
+                type="button"
+                className="archived-toggle"
+                aria-expanded={showArchived}
+                onClick={() => setShowArchived((v) => !v)}
+              >
+                <ChevronRight size={13} aria-hidden="true" />
+                Archived ({archived.length})
+              </button>
+              {showArchived && (
+                <ul className="mod-list">
+                  <AnimatePresence initial={false}>{archived.map(chatRow)}</AnimatePresence>
+                </ul>
+              )}
+            </>
           )}
         </section>
       </div>
 
-      <div className="panel-module compact">
-        <button type="button" className="footer-pill" onClick={() => setCenterView("mcp")}>
-          <Plug size={14} aria-hidden="true" className="accent-icon" />
-          <div className="footer-pill-text">
-            <span className="footer-title">CLI &amp; MCP Hub</span>
-            <span className="footer-sub">
-              {installedCount} CLI ready, {activeMcps} MCP active
-            </span>
-          </div>
-        </button>
-      </div>
+      <button type="button" className="palette-launch" onClick={() => setPalette("all")}>
+        <Search size={13} aria-hidden="true" />
+        <span>Search everything</span>
+        <kbd>Ctrl K</kbd>
+      </button>
     </aside>
   );
 }

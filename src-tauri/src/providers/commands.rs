@@ -138,9 +138,11 @@ pub async fn agent_send_prompt(
 
     let mode = execution_mode.unwrap_or_else(|| "chat".into());
 
-    let (project_id, project_root, instructions, is_git) = {
+    let (project_id, project_root, instructions, is_git, history) = {
         let conn = db.0.lock().unwrap();
-        let conv = conv_service::get(&conn, &conversation_id)?;
+        let detail = conv_service::get_detail(&conn, &conversation_id)?;
+        let conv = detail.conversation;
+        let history = detail.messages;
         let _ = conv_service::update(
             &conn,
             &conversation_id,
@@ -154,9 +156,9 @@ pub async fn agent_send_prompt(
         match conv.project_id {
             Some(pid) => {
                 let p = proj_service::get(&conn, &pid)?;
-                (Some(pid), Some(p.root), p.instructions, p.is_git)
+                (Some(pid), Some(p.root), p.instructions, p.is_git, history)
             }
-            None => (None, None, String::new(), false),
+            None => (None, None, String::new(), false, history),
         }
     };
 
@@ -203,16 +205,29 @@ pub async fn agent_send_prompt(
         Some(p) if p.installed => {
             let bin = p.path.unwrap_or(p.binary);
             let mcp_cfg_path = app_dir.join("mcp_configs/claude-mcp.json");
-            let prompt_with_ctx = if instructions.trim().is_empty() {
-                clean.clone()
-            } else {
-                format!(
-                    "Project instructions:\n{}\n\nUser request:\n{}",
-                    instructions.trim(),
-                    clean
-                )
+            // npm installs some CLIs as .cmd shims, which reject newlines in
+            // arguments and cap the command line near 8k characters.
+            let lower = bin.to_ascii_lowercase();
+            let is_batch = lower.ends_with(".cmd") || lower.ends_with(".bat");
+            let (line_limit, history_cap): (usize, usize) = if is_batch { (7_000, 4_000) } else { (28_000, 16_000) };
+            let fixed = clean.chars().count() + instructions.chars().count();
+            let budget = history_cap.min(line_limit.saturating_sub(fixed));
+            let mut prompt_with_ctx = conv_service::compose_prompt(&instructions, &history, &clean, budget);
+            if is_batch {
+                prompt_with_ctx = prompt_with_ctx.replace("\r\n", " ").replace(['\r', '\n'], " ");
+            }
+
+            // A general chat gets its own empty folder so the agent never
+            // inherits this app's working directory.
+            let cwd = match project_root.as_deref() {
+                Some(root) => root.to_string(),
+                None => {
+                    let dir = app_dir.join("general");
+                    std::fs::create_dir_all(&dir)?;
+                    dir.to_string_lossy().to_string()
+                }
             };
-            let cwd_opt = project_root.clone();
+            let cwd_opt = Some(cwd);
             let prov_id = provider.clone();
             let model_name = model.clone();
             let exec_mode = mode.clone();
@@ -381,7 +396,7 @@ pub async fn agent_send_prompt(
                         };
                         (
                             format!(
-                                "`{prov_id}` exited with code {:?}.\n\n{}",
+                                "`{prov_id}` exited with code {:?}.\n\n```\n{}\n```",
                                 st.code(),
                                 detail
                             ),

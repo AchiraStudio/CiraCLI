@@ -3,7 +3,6 @@ import {
   Activity,
   Cpu,
   FileCode2,
-  FolderOpen,
   Layers,
   Plug,
   Plus,
@@ -151,10 +150,12 @@ export default function RightBar() {
                 {stats?.totalConversations ?? 0} / {stats?.totalMessages ?? 0}
               </span>
             </div>
-            <div className="stat-tile">
-              <span className="stat-label">Repo Files</span>
-              <span className="stat-val">{projectStats?.fileCount ?? 0}</span>
-            </div>
+            {selectedProjectId && (
+              <div className="stat-tile">
+                <span className="stat-label">Repo Files</span>
+                <span className="stat-val">{projectStats?.fileCount ?? 0}</span>
+              </div>
+            )}
           </div>
 
           {quotaUsage.length > 0 && (
@@ -178,14 +179,15 @@ export default function RightBar() {
           )}
         </section>
 
-        {/* Module 3: Files & Git Changes */}
+        {/* Module 3: Files & Git Changes, only where a folder is attached */}
+        {selectedProjectId && (
         <section className="panel-module">
           <div className="module-head">
             <h2 className="module-title">
               <FileCode2 size={12} aria-hidden="true" /> Files
             </h2>
             <div className="module-head-actions">
-              {filesMode === "git" && selectedProjectId && (
+              {filesMode === "git" && (
                 <button
                   type="button"
                   className="mini-icon"
@@ -229,11 +231,7 @@ export default function RightBar() {
           </div>
 
           {filesMode === "git" ? (
-            !selectedProjectId ? (
-              <div className="module-empty">
-                <FolderOpen size={13} aria-hidden="true" /> Open a project to inspect git changes.
-              </div>
-            ) : gitChanges.length === 0 ? (
+            gitChanges.length === 0 ? (
               <div className="module-empty">Working tree is clean.</div>
             ) : (
               <ul className="mod-list compact-list">
@@ -279,7 +277,7 @@ export default function RightBar() {
                 ))}
               </ul>
             )
-          ) : selectedProjectId ? (
+          ) : (
             <div className="right-tree-wrap">
               <FileTree
                 key={selectedProjectId}
@@ -287,12 +285,9 @@ export default function RightBar() {
                 onSelectFile={openFilePreview}
               />
             </div>
-          ) : (
-            <div className="module-empty">
-              <FolderOpen size={13} aria-hidden="true" /> Open a project to browse files.
-            </div>
           )}
         </section>
+        )}
 
         {/* Module 4: Unified MCP Tools */}
         <section className="panel-module">

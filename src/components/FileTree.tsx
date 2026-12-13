@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { ChevronRight, File } from "lucide-react";
 import { api, errorMessage, FileEntry } from "../api";
+import { spring } from "../ui/motion";
 
 interface Props {
   projectId: string;
@@ -19,16 +22,32 @@ function Node({
   return (
     <li>
       <button
+        type="button"
         className="tree-row"
+        aria-expanded={entry.isDir ? open : undefined}
         onClick={() => {
           if (entry.isDir) setOpen((o) => !o);
           else onSelectFile?.(entry.relPath);
         }}
       >
-        <span className="tree-icon">{entry.isDir ? (open ? "\u25BE" : "\u25B8") : "\u00B7"}</span>
+        <motion.span className="tree-icon" animate={{ rotate: open ? 90 : 0 }} transition={spring}>
+          {entry.isDir ? <ChevronRight size={12} aria-hidden="true" /> : <File size={11} aria-hidden="true" />}
+        </motion.span>
         <span>{entry.name}</span>
       </button>
-      {open && <Dir projectId={projectId} rel={entry.relPath} onSelectFile={onSelectFile} />}
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div
+            className="tree-branch"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={spring}
+          >
+            <Dir projectId={projectId} rel={entry.relPath} onSelectFile={onSelectFile} />
+          </motion.div>
+        )}
+      </AnimatePresence>
     </li>
   );
 }

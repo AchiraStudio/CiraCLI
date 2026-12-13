@@ -4,7 +4,7 @@ import { useStore } from "../store";
 import FileTree from "./FileTree";
 
 export default function FilesView() {
-  const { projects, selectedProjectId, updateProject, openFilePreview } = useStore();
+  const { projects, selectedProjectId, updateProject, openFilePreview, openFolder } = useStore();
   const project = projects.find((p) => p.id === selectedProjectId);
   const [instructions, setInstructions] = useState(project?.instructions ?? "");
 
@@ -16,8 +16,12 @@ export default function FilesView() {
     return (
       <div className="hub-page empty-state">
         <FolderOpen size={24} aria-hidden="true" />
-        <h1>No project selected</h1>
-        <p>Open a folder from the left sidebar to browse its files and edit shared instructions.</p>
+        <h1>General chat has no files</h1>
+        <p>Open a folder to browse its files and write instructions every agent follows there.</p>
+        <button type="button" className="btn-primary" onClick={openFolder}>
+          <FolderOpen size={14} aria-hidden="true" />
+          Open folder
+        </button>
       </div>
     );
   }

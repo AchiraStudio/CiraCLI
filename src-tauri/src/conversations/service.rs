@@ -16,6 +16,7 @@ pub struct Conversation {
     pub updated_at: String,
     pub message_count: i64,
     pub total_tokens: i64,
+    pub archived: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -61,6 +62,7 @@ pub struct ConversationPatch {
     pub model: Option<String>,
     pub mode: Option<String>,
     pub context_limit: Option<i64>,
+    pub archived: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -100,6 +102,7 @@ fn map_conv(r: &Row) -> rusqlite::Result<Conversation> {
         updated_at: r.get(8)?,
         message_count: r.get(9)?,
         total_tokens: r.get(10)?,
+        archived: r.get(11)?,
     })
 }
 
@@ -134,26 +137,15 @@ const CONV_SELECT: &str = "
 SELECT c.id, c.project_id, c.title, c.provider, c.model, c.mode, c.context_limit,
        c.created_at, c.updated_at,
        COALESCE((SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id), 0),
-       COALESCE((SELECT SUM(m.input_tokens + m.output_tokens) FROM messages m WHERE m.conversation_id = c.id), 0)
+       COALESCE((SELECT SUM(m.input_tokens + m.output_tokens) FROM messages m WHERE m.conversation_id = c.id), 0),
+       c.archived
 FROM conversations c";
 
+/// `None` lists general chats (the ones with no project), not every chat.
 pub fn list(conn: &Connection, project_id: Option<&str>) -> AppResult<Vec<Conversation>> {
-    let mut out = Vec::new();
-    match project_id {
-        Some(pid) => {
-            let mut stmt = conn.prepare(&format!("{CONV_SELECT} WHERE c.project_id = ?1 ORDER BY c.updated_at DESC"))?;
-            for row in stmt.query_map([pid], map_conv)? {
-                out.push(row?);
-            }
-        }
-        None => {
-            let mut stmt = conn.prepare(&format!("{CONV_SELECT} ORDER BY c.updated_at DESC"))?;
-            for row in stmt.query_map([], map_conv)? {
-                out.push(row?);
-            }
-        }
-    }
-    Ok(out)
+    let mut stmt = conn.prepare(&format!("{CONV_SELECT} WHERE c.project_id IS ?1 ORDER BY c.updated_at DESC"))?;
+    let rows = stmt.query_map([project_id], map_conv)?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 pub fn get(conn: &Connection, id: &str) -> AppResult<Conversation> {
@@ -222,6 +214,9 @@ pub fn update(conn: &Connection, id: &str, patch: ConversationPatch) -> AppResul
     if let Some(limit) = patch.context_limit {
         conn.execute("UPDATE conversations SET context_limit = ?2 WHERE id = ?1", params![id, limit.max(8192)])?;
     }
+    if let Some(archived) = patch.archived {
+        conn.execute("UPDATE conversations SET archived = ?2 WHERE id = ?1", params![id, archived])?;
+    }
     get(conn, id)
 }
 
@@ -274,6 +269,41 @@ pub fn add_message(
     .map_err(Into::into)
 }
 
+const HISTORY_PER_MESSAGE: usize = 4_000;
+
+/// Builds the text handed to a CLI. Each CLI run is a fresh process, so project
+/// instructions and the newest earlier messages (up to `history_budget` chars)
+/// travel with the request. That also carries a chat across a provider switch.
+pub fn compose_prompt(instructions: &str, history: &[ChatMessage], prompt: &str, history_budget: usize) -> String {
+    let mut used = 0;
+    let mut turns = Vec::new();
+    for m in history.iter().rev() {
+        let body: String = m.content.trim().chars().take(HISTORY_PER_MESSAGE).collect();
+        let who = if m.role == "user" { "User" } else { "Assistant" };
+        let turn = format!("{who}: {body}");
+        let len = turn.chars().count();
+        if used + len > history_budget {
+            break;
+        }
+        used += len;
+        turns.push(turn);
+    }
+    turns.reverse();
+
+    let mut parts = Vec::new();
+    if !instructions.trim().is_empty() {
+        parts.push(format!("Project instructions:\n{}", instructions.trim()));
+    }
+    if !turns.is_empty() {
+        parts.push(format!("Earlier in this conversation:\n{}", turns.join("\n\n")));
+    }
+    if parts.is_empty() {
+        return prompt.to_string();
+    }
+    parts.push(format!("User request:\n{prompt}"));
+    parts.join("\n\n")
+}
+
 pub fn track_file(
     conn: &Connection,
     conversation_id: &str,
@@ -310,44 +340,27 @@ pub fn list_tracked_files(conn: &Connection, project_id: Option<&str>, conversat
         )?;
         return Ok(s.query_map([cid], map_file)?.collect::<Result<_, _>>()?);
     }
-    if let Some(pid) = project_id {
-        let mut s = conn.prepare(
-            "SELECT id, conversation_id, project_id, rel_path, action, size_bytes, created_at
-             FROM conversation_files WHERE project_id = ?1 ORDER BY created_at DESC LIMIT 100",
-        )?;
-        return Ok(s.query_map([pid], map_file)?.collect::<Result<_, _>>()?);
-    }
     let mut s = conn.prepare(
         "SELECT id, conversation_id, project_id, rel_path, action, size_bytes, created_at
-         FROM conversation_files ORDER BY created_at DESC LIMIT 100",
+         FROM conversation_files WHERE project_id IS ?1 ORDER BY created_at DESC LIMIT 100",
     )?;
-    Ok(s.query_map([], map_file)?.collect::<Result<_, _>>()?)
+    Ok(s.query_map([project_id], map_file)?.collect::<Result<_, _>>()?)
 }
 
 pub fn workspace_stats(conn: &Connection, project_id: Option<&str>, conversation_id: Option<&str>) -> AppResult<WorkspaceStats> {
-    let total_conversations: i64 = match project_id {
-        Some(pid) => conn.query_row("SELECT COUNT(*) FROM conversations WHERE project_id = ?1", [pid], |r| r.get(0))?,
-        None => conn.query_row("SELECT COUNT(*) FROM conversations", [], |r| r.get(0))?,
-    };
+    let total_conversations: i64 =
+        conn.query_row("SELECT COUNT(*) FROM conversations WHERE project_id IS ?1", [project_id], |r| r.get(0))?;
 
-    let (total_messages, total_input_tokens, total_output_tokens, total_cost_usd): (i64, i64, i64, f64) = match project_id {
-        Some(pid) => conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(m.input_tokens),0), COALESCE(SUM(m.output_tokens),0), COALESCE(SUM(m.cost_usd),0.0)
-             FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.project_id = ?1",
-            [pid],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?,
-        None => conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cost_usd),0.0) FROM messages",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?,
-    };
+    let (total_messages, total_input_tokens, total_output_tokens, total_cost_usd): (i64, i64, i64, f64) = conn.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(m.input_tokens),0), COALESCE(SUM(m.output_tokens),0), COALESCE(SUM(m.cost_usd),0.0)
+         FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.project_id IS ?1",
+        [project_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
 
-    let tracked_files_count: i64 = match (conversation_id, project_id) {
-        (Some(cid), _) => conn.query_row("SELECT COUNT(*) FROM conversation_files WHERE conversation_id = ?1", [cid], |r| r.get(0))?,
-        (None, Some(pid)) => conn.query_row("SELECT COUNT(*) FROM conversation_files WHERE project_id = ?1", [pid], |r| r.get(0))?,
-        (None, None) => conn.query_row("SELECT COUNT(*) FROM conversation_files", [], |r| r.get(0))?,
+    let tracked_files_count: i64 = match conversation_id {
+        Some(cid) => conn.query_row("SELECT COUNT(*) FROM conversation_files WHERE conversation_id = ?1", [cid], |r| r.get(0))?,
+        None => conn.query_row("SELECT COUNT(*) FROM conversation_files WHERE project_id IS ?1", [project_id], |r| r.get(0))?,
     };
 
     let active_mcp_count: i64 = conn.query_row("SELECT COUNT(*) FROM mcp_servers WHERE enabled = 1", [], |r| r.get(0))?;
@@ -429,5 +442,42 @@ mod tests {
         assert_eq!(stats.total_messages, 2);
         assert_eq!(stats.tracked_files_count, 1);
         assert!(stats.context.used_tokens > 0);
+    }
+
+    #[test]
+    fn general_chats_are_separate_and_archivable() {
+        let conn = open_memory();
+        conn.execute("INSERT INTO projects (id, name, root) VALUES ('p', 'P', '/p')", []).unwrap();
+        let general = create(&conn, None, None, "agy", "m", "chat", 200_000).unwrap();
+        create(&conn, Some("p"), None, "agy", "m", "chat", 200_000).unwrap();
+
+        let listed = list(&conn, None).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, general.id);
+        assert_eq!(list(&conn, Some("p")).unwrap().len(), 1);
+        assert_eq!(workspace_stats(&conn, None, None).unwrap().total_conversations, 1);
+
+        let patch = ConversationPatch { archived: Some(true), ..Default::default() };
+        assert!(update(&conn, &general.id, patch).unwrap().archived);
+    }
+
+    #[test]
+    fn prompt_carries_newest_history_within_budget() {
+        let conn = open_memory();
+        let c = create(&conn, None, None, "agy", "m", "chat", 200_000).unwrap();
+        for (role, text) in [("user", "oldest question"), ("assistant", "first answer"), ("user", "latest question")] {
+            add_message(&conn, &c.id, role, text, "agy", "m", 1, 0, 0.0).unwrap();
+        }
+        let history = get_detail(&conn, &c.id).unwrap().messages;
+
+        assert_eq!(compose_prompt("", &[], "hi", 1_000), "hi");
+        let full = compose_prompt("Use tabs.", &history, "and now?", 1_000);
+        assert!(full.starts_with("Project instructions:\nUse tabs."));
+        assert!(full.contains("User: oldest question"));
+        assert!(full.ends_with("User request:\nand now?"));
+
+        let tight = compose_prompt("", &history, "and now?", 45);
+        assert!(tight.contains("latest question"));
+        assert!(!tight.contains("oldest question"));
     }
 }

@@ -54,6 +54,7 @@ export interface Conversation {
   updatedAt: string;
   messageCount: number;
   totalTokens: number;
+  archived: boolean;
 }
 
 export interface ChatMessage {
@@ -247,7 +248,7 @@ export const api = {
   conversationGet: (id: string) => invoke<ConversationDetail>("conversation_get", { id }),
   conversationUpdate: (
     id: string,
-    patch: Partial<Pick<Conversation, "title" | "provider" | "model" | "mode" | "contextLimit">>,
+    patch: Partial<Pick<Conversation, "title" | "provider" | "model" | "mode" | "contextLimit" | "archived">>,
   ) => invoke<Conversation>("conversation_update", { id, patch }),
   conversationDelete: (id: string) => invoke<void>("conversation_delete", { id }),
   conversationTrackFile: (params: {

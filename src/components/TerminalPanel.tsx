@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { Plus, TerminalSquare, X } from "lucide-react";
 import { api, errorMessage, TerminalInfo } from "../api";
+import { listItem, spring } from "../ui/motion";
 import TerminalView from "./TerminalView";
 
 export default function TerminalPanel({ projectId }: { projectId: string | null }) {
@@ -10,11 +13,14 @@ export default function TerminalPanel({ projectId }: { projectId: string | null 
 
   // Recover sessions that are still alive in the backend (e.g. after a UI reload).
   useEffect(() => {
-    api.terminalList().then((all) => {
-      const mine = all.filter((t) => t.projectId === projectId);
-      setTabs(mine);
-      setActive(mine[0]?.id ?? null);
-    });
+    api.terminalList().then(
+      (all) => {
+        const mine = all.filter((t) => t.projectId === projectId);
+        setTabs(mine);
+        setActive(mine[0]?.id ?? null);
+      },
+      (e) => setError(errorMessage(e)),
+    );
   }, [projectId]);
 
   const onExit = useCallback((id: string, code: number | null) => {
@@ -44,27 +50,38 @@ export default function TerminalPanel({ projectId }: { projectId: string | null 
   return (
     <div className="terminals">
       <div className="tabs">
-        {tabs.map((t, i) => (
-          <div key={t.id} className={t.id === active ? "tab active" : "tab"}>
-            <button onClick={() => setActive(t.id)}>
-              Terminal {i + 1}
-              {t.id in exited && <span className="exit-badge"> exited ({exited[t.id] ?? "?"})</span>}
-            </button>
-            <button className="icon-btn" aria-label="Close terminal" onClick={() => closeTab(t.id)}>
-              &times;
-            </button>
-          </div>
-        ))}
-        <button className="icon-btn new-tab" aria-label="New terminal" onClick={newTab}>
-          +
+        <AnimatePresence initial={false}>
+          {tabs.map((t, i) => (
+            <motion.div key={t.id} layout="position" {...listItem} className={t.id === active ? "tab active" : "tab"}>
+              {t.id === active && <motion.span layoutId="term-pill" className="seg-pill" transition={spring} />}
+              <button type="button" onClick={() => setActive(t.id)} aria-current={t.id === active || undefined}>
+                Terminal {i + 1}
+                {t.id in exited && <span className="exit-badge"> exited ({exited[t.id] ?? "?"})</span>}
+              </button>
+              <button type="button" className="mini-icon" aria-label={`Close terminal ${i + 1}`} onClick={() => closeTab(t.id)}>
+                <X size={12} aria-hidden="true" />
+              </button>
+            </motion.div>
+          ))}
+        </AnimatePresence>
+        <button type="button" className="icon-btn" aria-label="New terminal" title="New terminal" onClick={newTab}>
+          <Plus size={14} aria-hidden="true" />
         </button>
       </div>
-      {error && <div className="banner error">{error}</div>}
+      {error && (
+        <div className="term-error" role="alert">
+          {error}
+        </div>
+      )}
       <div className="terminal-area">
         {tabs.length === 0 && (
-          <div className="empty-box">
-            No terminals open. Press <strong>+</strong> to launch an interactive shell
-            {projectId ? " in this project folder." : " in your home folder."}
+          <div className="term-empty">
+            <TerminalSquare size={26} aria-hidden="true" />
+            <p>No terminal open. A shell starts in {projectId ? "this project folder" : "your home folder"}.</p>
+            <button type="button" className="btn-primary" onClick={newTab}>
+              <Plus size={14} aria-hidden="true" />
+              Open terminal
+            </button>
           </div>
         )}
         {tabs.map((t) => (

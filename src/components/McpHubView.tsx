@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   Check,
   Download,
@@ -10,6 +11,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useStore } from "../store";
+import { listItem, rise } from "../ui/motion";
 
 const CLIS = [
   { id: "agy", label: "Antigravity (agy)", fmt: "agy mcp add (global CLI registry)" },
@@ -25,28 +27,24 @@ const PRESETS = [
     command: "npx",
     args: ["-y", "@modelcontextprotocol/server-filesystem", "."],
     description: "Read/write files safely within allowed workspace directories.",
-    toolsCount: 11,
   },
   {
     name: "fetch",
     command: "uvx",
     args: ["mcp-server-fetch"],
     description: "Fetch web pages and documentation as clean markdown.",
-    toolsCount: 1,
   },
   {
     name: "context7",
     command: "npx",
     args: ["-y", "@upstash/context7-mcp"],
     description: "Up-to-date library docs and code examples for coding agents.",
-    toolsCount: 2,
   },
   {
     name: "sequential-thinking",
     command: "npx",
     args: ["-y", "@modelcontextprotocol/server-sequential-thinking"],
     description: "Structured step-by-step reasoning tool.",
-    toolsCount: 1,
   },
 ];
 
@@ -73,6 +71,7 @@ export default function McpHubView() {
   const [sourceCli, setSourceCli] = useState("ciracli");
   const [description, setDescription] = useState("");
   const [showAdd, setShowAdd] = useState(false);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
 
   async function handleInstall(e: React.FormEvent) {
     e.preventDefault();
@@ -135,8 +134,9 @@ export default function McpHubView() {
         </div>
       </div>
 
+      <AnimatePresence>
       {showAdd && (
-        <form className="surface-card mcp-form" onSubmit={handleInstall}>
+        <motion.form className="surface-card mcp-form" onSubmit={handleInstall} {...rise}>
           <div className="form-grid">
             <div className="field">
               <label htmlFor="mcp-name">Server Name</label>
@@ -231,8 +231,9 @@ export default function McpHubView() {
               <span>Save and Share to All CLIs</span>
             </button>
           </div>
-        </form>
+        </motion.form>
       )}
+      </AnimatePresence>
 
       {unimported.length > 0 && (
         <section className="surface-card">
@@ -318,8 +319,9 @@ export default function McpHubView() {
           </div>
         ) : (
           <div className="unified-list">
+            <AnimatePresence initial={false}>
             {mcpServers.map((s) => (
-              <div key={s.id} className={`unified-item ${s.enabled ? "" : "disabled"}`}>
+              <motion.div key={s.id} layout="position" {...listItem} className={`unified-item ${s.enabled ? "" : "disabled"}`}>
                 <div className="unified-main">
                   <div className="unified-title">
                     <strong>{s.name}</strong>
@@ -363,15 +365,18 @@ export default function McpHubView() {
                   </button>
                   <button
                     type="button"
-                    className="mini-icon danger"
-                    onClick={() => removeMcp(s.id)}
-                    aria-label={`Remove ${s.name}`}
+                    className={confirmId === s.id ? "chip-btn danger" : "mini-icon danger"}
+                    onClick={() => (confirmId === s.id ? removeMcp(s.id) : setConfirmId(s.id))}
+                    onBlur={() => setConfirmId(null)}
+                    aria-label={confirmId === s.id ? `Confirm removing ${s.name}` : `Remove ${s.name}`}
                   >
                     <Trash2 size={14} aria-hidden="true" />
+                    {confirmId === s.id && "Remove?"}
                   </button>
                 </div>
-              </div>
+              </motion.div>
             ))}
+            </AnimatePresence>
           </div>
         )}
       </section>
@@ -390,7 +395,6 @@ export default function McpHubView() {
               <div key={p.name} className="preset-card">
                 <div className="preset-top">
                   <strong>{p.name}</strong>
-                  <span className="tiny-tag">{p.toolsCount} tools</span>
                 </div>
                 <p>{p.description}</p>
                 <div className="mono-sub">
@@ -407,7 +411,6 @@ export default function McpHubView() {
                       command: p.command,
                       args: p.args,
                       description: p.description,
-                      toolsCount: p.toolsCount,
                       sourceCli: "ciracli",
                     })
                   }
@@ -429,6 +432,9 @@ export default function McpHubView() {
             </p>
           </div>
         </div>
+        {launchConfigs.length === 0 && (
+          <div className="empty-state">No configs generated yet. Add a server above to create them.</div>
+        )}
         <div className="launch-grid">
           {launchConfigs.map((cfg) => (
             <div key={cfg.target} className="launch-item">

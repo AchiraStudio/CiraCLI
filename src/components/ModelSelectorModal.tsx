@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Cpu, RefreshCw, Search, ShieldCheck, Terminal, X } from "lucide-react";
 import { ChatMode, useStore } from "../store";
+import Modal from "./Modal";
 
 function formatContext(tokens: number) {
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(0)}M ctx`;
@@ -39,15 +40,8 @@ export default function ModelSelectorModal() {
     setQuery("");
     setFamilyFilter("All");
     const timer = setTimeout(() => searchRef.current?.focus(), 20);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setModelModalOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [modelModalOpen, activeProvider, setModelModalOpen]);
+    return () => clearTimeout(timer);
+  }, [modelModalOpen, activeProvider]);
 
   const currentProvider = useMemo(
     () => providers.find((p) => p.id === browsingProvider) ?? providers[0],
@@ -74,25 +68,17 @@ export default function ModelSelectorModal() {
     });
   }, [currentProvider, familyFilter, query]);
 
-  if (!modelModalOpen) return null;
-
   const sharedMcpCount = currentProvider
     ? mcpServers.filter((s) => s.enabled && s.targets.includes(currentProvider.id)).length
     : 0;
 
   return (
-    <div
-      className="modal-scrim"
-      onClick={() => setModelModalOpen(false)}
-      role="presentation"
+    <Modal
+      open={modelModalOpen}
+      onClose={() => setModelModalOpen(false)}
+      className="model-modal"
+      labelledBy="model-modal-title"
     >
-      <div
-        className="model-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="model-modal-title"
-        onClick={(e) => e.stopPropagation()}
-      >
         <div className="model-modal-head">
           <div>
             <h2 id="model-modal-title">Agent CLI and Model Selection</h2>
@@ -280,7 +266,6 @@ export default function ModelSelectorModal() {
             )}
           </div>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

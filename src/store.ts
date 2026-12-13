@@ -1,10 +1,12 @@
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
   AgentChunkEvent,
   api,
   ChatMessage,
   Conversation,
+  ConversationDetail,
   DiscoveredMcp,
   errorMessage,
   FilePreview,
@@ -24,6 +26,19 @@ import {
 export type CenterView = "chat" | "files" | "terminal" | "mcp";
 export type ChatMode = "chat" | "plan" | "auto";
 export type ThemeMode = "light" | "dark";
+export type PaletteMode = "all" | "workspace";
+
+const CONTEXT_KEY = "ciracli.context";
+const GENERAL = "general";
+
+function remember(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {}
+}
+
+const asMode = (mode: string): ChatMode =>
+  (["chat", "plan", "auto"].includes(mode) ? mode : "chat") as ChatMode;
 
 function readInitialTheme(): ThemeMode {
   try {
@@ -36,6 +51,7 @@ function readInitialTheme(): ThemeMode {
 interface State {
   theme: ThemeMode;
   bootstrapping: boolean;
+  loadingChats: boolean;
   projects: Project[];
   selectedProjectId: string | null;
   projectStats: ProjectStats | null;
@@ -52,8 +68,11 @@ interface State {
   activeProvider: string;
   activeModel: string;
   chatMode: ChatMode;
-  sending: boolean;
+  /** Conversation with a CLI run in flight; "new" while it is being created. */
+  runningId: string | null;
+  runStartedAt: number;
   streamingText: string;
+  palette: PaletteMode | null;
 
   mcpServers: McpServer[];
   discoveredMcp: DiscoveredMcp[];
@@ -89,11 +108,15 @@ interface State {
   updateProject: (id: string, patch: ProjectPatch) => Promise<void>;
   removeProject: (id: string) => Promise<void>;
 
-  newChat: () => Promise<void>;
+  openFolder: () => Promise<void>;
+  setPalette: (palette: PaletteMode | null) => void;
+  archiveConversation: (id: string, archived: boolean) => Promise<void>;
+  newChat: () => void;
   selectConversation: (id: string) => Promise<void>;
   renameConversation: (id: string, title: string) => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
-  sendPrompt: (prompt: string) => Promise<void>;
+  /** `conversationId` is where the text belongs if the run failed. */
+  sendPrompt: (prompt: string) => Promise<{ ok: boolean; conversationId: string | null }>;
   cancelRun: () => Promise<void>;
   trackFile: (relPath: string, action?: string) => Promise<void>;
   openFilePreview: (relPath: string) => Promise<void>;
@@ -108,7 +131,7 @@ interface State {
   syncMcpToClis: (scope: "project" | "global", targets: string[]) => Promise<void>;
 }
 
-let chunkUnlisten: (() => void) | null = null;
+let listening = false;
 
 export const useStore = create<State>((set, get) => {
   const guard = async (fn: () => Promise<void>) => {
@@ -128,42 +151,53 @@ export const useStore = create<State>((set, get) => {
     set({ stats, trackedFiles });
   };
 
+  const openDetail = (detail: ConversationDetail) =>
+    set({
+      selectedConversationId: detail.conversation.id,
+      messages: detail.messages,
+      trackedFiles: detail.files,
+      activeProvider: detail.conversation.provider,
+      activeModel: detail.conversation.model,
+      chatMode: asMode(detail.conversation.mode),
+    });
+
+  /** Lists the workspace's chats and resumes the current or latest one. */
   const loadConversations = async (projectId: string | null) => {
     const conversations = await api.conversationList(projectId);
     const currentId = get().selectedConversationId;
-    const stillHere = conversations.find((c) => c.id === currentId);
-    if (stillHere) {
-      const detail = await api.conversationGet(stillHere.id);
-      set({
-        conversations,
-        messages: detail.messages,
-        trackedFiles: detail.files,
-      });
-    } else if (conversations.length > 0) {
-      const first = conversations[0];
-      const detail = await api.conversationGet(first.id);
-      set({
-        conversations,
-        selectedConversationId: first.id,
-        messages: detail.messages,
-        trackedFiles: detail.files,
-        activeProvider: first.provider,
-        activeModel: first.model,
-        chatMode: (["chat", "plan", "auto"].includes(first.mode) ? first.mode : "chat") as ChatMode,
-      });
-    } else {
-      set({
-        conversations: [],
-        selectedConversationId: null,
-        messages: [],
-        trackedFiles: [],
-      });
-    }
+    const resume =
+      conversations.find((c) => c.id === currentId) ?? conversations.find((c) => !c.archived);
+    const detail = resume ? await api.conversationGet(resume.id) : null;
+    if (get().selectedProjectId !== projectId) return; // switched again meanwhile
+    set({ conversations, loadingChats: false });
+    if (detail) openDetail(detail);
+    else set({ selectedConversationId: null, messages: [], trackedFiles: [] });
+  };
+
+  const createConversation = async () => {
+    const { selectedProjectId, activeProvider, activeModel, chatMode, providers } = get();
+    const prov = providers.find((p) => p.id === activeProvider);
+    const mod = prov?.models.find((m) => m.id === activeModel);
+    const conv = await api.conversationCreate({
+      projectId: selectedProjectId,
+      provider: activeProvider,
+      model: activeModel,
+      mode: chatMode,
+      contextLimit: mod?.contextLimit ?? prov?.contextLimit ?? 200_000,
+    });
+    set({
+      selectedConversationId: conv.id,
+      conversations: [conv, ...get().conversations],
+      messages: [],
+      trackedFiles: [],
+    });
+    return conv.id;
   };
 
   return {
     theme: readInitialTheme(),
     bootstrapping: true,
+    loadingChats: false,
     projects: [],
     selectedProjectId: null,
     projectStats: null,
@@ -178,8 +212,10 @@ export const useStore = create<State>((set, get) => {
     activeProvider: "agy",
     activeModel: "gemini-4-hydrogen-high",
     chatMode: "chat",
-    sending: false,
+    runningId: null,
+    runStartedAt: 0,
     streamingText: "",
+    palette: null,
     mcpServers: [],
     discoveredMcp: [],
     launchConfigs: [],
@@ -195,18 +231,18 @@ export const useStore = create<State>((set, get) => {
     clearError: () => set({ error: null }),
     clearNotice: () => set({ notice: null }),
     setTheme: (theme) => {
-      try {
-        localStorage.setItem("ciracli.theme", theme);
-      } catch {}
-      set({ theme });
+      remember("ciracli.theme", theme);
+      const apply = () => {
+        document.documentElement.dataset.theme = theme;
+        set({ theme });
+      };
+      // Crossfade the whole window where the webview supports it.
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (!reduce && "startViewTransition" in document) document.startViewTransition(apply);
+      else apply();
     },
-    toggleTheme: () => {
-      const next: ThemeMode = get().theme === "light" ? "dark" : "light";
-      try {
-        localStorage.setItem("ciracli.theme", next);
-      } catch {}
-      set({ theme: next });
-    },
+    toggleTheme: () => get().setTheme(get().theme === "light" ? "dark" : "light"),
+    setPalette: (palette) => set({ palette }),
     setCenterView: (centerView) => set({ centerView }),
     toggleLeft: () => set((s) => ({ leftOpen: !s.leftOpen })),
     toggleRight: () => set((s) => ({ rightOpen: !s.rightOpen })),
@@ -258,9 +294,11 @@ export const useStore = create<State>((set, get) => {
 
     bootstrap: () =>
       guard(async () => {
-        if (!chunkUnlisten) {
-          chunkUnlisten = await listen<AgentChunkEvent>("agent:chunk", ({ payload }) => {
-            if (payload.conversationId === get().selectedConversationId) {
+        // Flag before awaiting: StrictMode calls bootstrap twice in a row.
+        if (!listening) {
+          listening = true;
+          await listen<AgentChunkEvent>("agent:chunk", ({ payload }) => {
+            if (payload.conversationId === get().runningId) {
               set((s) => ({ streamingText: s.streamingText + payload.chunk }));
             }
           });
@@ -274,7 +312,14 @@ export const useStore = create<State>((set, get) => {
           api.mcpLaunchConfigs(),
         ]);
         const preferred = providers.find((p) => p.installed) ?? providers[0];
-        const firstProj = projects[0]?.id ?? null;
+        let saved: string | null = null;
+        try {
+          saved = localStorage.getItem(CONTEXT_KEY);
+        } catch {}
+        const firstProj =
+          saved === GENERAL
+            ? null
+            : (projects.find((p) => p.id === saved)?.id ?? projects[0]?.id ?? null);
         set({
           projects,
           providers,
@@ -297,8 +342,7 @@ export const useStore = create<State>((set, get) => {
         }
         await loadConversations(firstProj);
         await refreshStatsAndFiles();
-        set({ bootstrapping: false });
-      }),
+      }).finally(() => set({ bootstrapping: false })),
 
     registerProject: (path) =>
       guard(async () => {
@@ -316,20 +360,36 @@ export const useStore = create<State>((set, get) => {
           gitChanges,
           discoveredMcp,
           selectedConversationId: null,
+          conversations: [],
+          messages: [],
         });
+        remember(CONTEXT_KEY, p.id);
         await loadConversations(p.id);
         await refreshStatsAndFiles();
       }),
 
+    openFolder: () =>
+      guard(async () => {
+        const path = await open({ directory: true, multiple: false, title: "Open project folder" });
+        if (typeof path === "string") await get().registerProject(path);
+      }),
+
     selectProject: (id) =>
       guard(async () => {
+        if (id === get().selectedProjectId) return;
+        remember(CONTEXT_KEY, id ?? GENERAL);
         set({
           selectedProjectId: id,
           selectedConversationId: null,
+          conversations: [],
+          messages: [],
+          trackedFiles: [],
+          loadingChats: true,
           projectStats: null,
           gitChanges: [],
           previewFile: null,
         });
+        const chats = loadConversations(id).finally(() => set({ loadingChats: false }));
         if (id) {
           await api.projectOpen(id);
           const [projects, projectStats, gitChanges, discoveredMcp] = await Promise.all([
@@ -338,11 +398,12 @@ export const useStore = create<State>((set, get) => {
             api.projectGitStatus(id),
             api.mcpDiscover(id),
           ]);
+          if (get().selectedProjectId !== id) return;
           set({ projects, projectStats, gitChanges, discoveredMcp });
         } else {
           set({ discoveredMcp: await api.mcpDiscover(null) });
         }
-        await loadConversations(id);
+        await chats;
         await refreshStatsAndFiles();
       }),
 
@@ -356,51 +417,33 @@ export const useStore = create<State>((set, get) => {
       guard(async () => {
         await api.projectRemove(id);
         const nextId = get().selectedProjectId === id ? null : get().selectedProjectId;
+        remember(CONTEXT_KEY, nextId ?? GENERAL);
         set({ selectedProjectId: nextId, projects: await api.projectList() });
+        if (nextId === null) set({ projectStats: null, gitChanges: [] });
         await loadConversations(nextId);
         await refreshStatsAndFiles();
       }),
 
-    newChat: () =>
-      guard(async () => {
-        const { selectedProjectId, activeProvider, activeModel, chatMode, providers } = get();
-        const prov = providers.find((p) => p.id === activeProvider);
-        const mod = prov?.models.find((m) => m.id === activeModel);
-        const limit = mod?.contextLimit ?? prov?.contextLimit ?? 200_000;
-        const conv = await api.conversationCreate({
-          projectId: selectedProjectId,
-          provider: activeProvider,
-          model: activeModel,
-          mode: chatMode,
-          contextLimit: limit,
-        });
-        const conversations = await api.conversationList(selectedProjectId);
-        set({
-          conversations,
-          selectedConversationId: conv.id,
-          messages: [],
-          trackedFiles: [],
-          streamingText: "",
-          centerView: "chat",
-        });
-        await refreshStatsAndFiles();
-      }),
+    // The row is created on first send, so unused chats never pile up.
+    newChat: () => {
+      set({ selectedConversationId: null, messages: [], trackedFiles: [], centerView: "chat" });
+      guard(refreshStatsAndFiles);
+    },
 
     selectConversation: (id) =>
       guard(async () => {
-        const detail = await api.conversationGet(id);
-        set({
-          selectedConversationId: id,
-          messages: detail.messages,
-          trackedFiles: detail.files,
-          activeProvider: detail.conversation.provider,
-          activeModel: detail.conversation.model,
-          chatMode: (["chat", "plan", "auto"].includes(detail.conversation.mode)
-            ? detail.conversation.mode
-            : "chat") as ChatMode,
-          streamingText: "",
-          centerView: "chat",
-        });
+        openDetail(await api.conversationGet(id));
+        set({ centerView: "chat" });
+        await refreshStatsAndFiles();
+      }),
+
+    archiveConversation: (id, archived) =>
+      guard(async () => {
+        await api.conversationUpdate(id, { archived });
+        if (archived && get().selectedConversationId === id) {
+          set({ selectedConversationId: null });
+        }
+        await loadConversations(get().selectedProjectId);
         await refreshStatsAndFiles();
       }),
 
@@ -425,39 +468,48 @@ export const useStore = create<State>((set, get) => {
 
     sendPrompt: async (prompt) => {
       const clean = prompt.trim();
-      if (!clean || get().sending) return;
-      set({ sending: true, streamingText: "", error: null });
+      if (!clean || get().runningId) return { ok: false, conversationId: get().selectedConversationId };
+      set({ runningId: "new", runStartedAt: Date.now(), streamingText: "", error: null });
+      let convId = get().selectedConversationId;
+      const stillViewing = () => get().selectedConversationId === convId;
+      const reload = async () => {
+        const id = convId!;
+        const [detail, conversations] = await Promise.all([
+          api.conversationGet(id),
+          api.conversationList(get().selectedProjectId),
+        ]);
+        // The user may be reading another chat or workspace by now.
+        set({ conversations });
+        if (stillViewing()) set({ messages: detail.messages, trackedFiles: detail.files });
+      };
       try {
-        let convId = get().selectedConversationId;
-        const { selectedProjectId, activeProvider, activeModel, chatMode, providers } = get();
-        if (!convId) {
-          const prov = providers.find((p) => p.id === activeProvider);
-          const mod = prov?.models.find((m) => m.id === activeModel);
-          const limit = mod?.contextLimit ?? prov?.contextLimit ?? 200_000;
-          const conv = await api.conversationCreate({
-            projectId: selectedProjectId,
-            provider: activeProvider,
-            model: activeModel,
-            mode: chatMode,
-            contextLimit: limit,
-          });
-          convId = conv.id;
-          set({ selectedConversationId: convId });
-        }
-
-        const optimisticUser: ChatMessage = {
-          id: `pending-${Date.now()}`,
-          conversationId: convId,
-          role: "user",
-          content: clean,
-          provider: activeProvider,
-          model: activeModel,
-          inputTokens: Math.ceil(clean.length / 4),
-          outputTokens: 0,
-          costUsd: 0,
-          createdAt: new Date().toISOString(),
-        };
-        set((s) => ({ messages: [...s.messages, optimisticUser], centerView: "chat" }));
+        convId ??= await createConversation();
+        const { activeProvider, activeModel, chatMode } = get();
+        set((s) => ({
+          runningId: convId,
+          centerView: "chat",
+          // Same rule as the backend, so the title is right while the run is going.
+          conversations: s.conversations.map((c) =>
+            c.id === convId && c.title === "New chat"
+              ? { ...c, title: clean.replace(/\s+/g, " ").slice(0, 52) }
+              : c,
+          ),
+          messages: [
+            ...s.messages,
+            {
+              id: `pending-${Date.now()}`,
+              conversationId: convId!,
+              role: "user",
+              content: clean,
+              provider: activeProvider,
+              model: activeModel,
+              inputTokens: Math.ceil(clean.length / 4),
+              outputTokens: 0,
+              costUsd: 0,
+              createdAt: new Date().toISOString(),
+            },
+          ],
+        }));
 
         await api.agentSendPrompt({
           conversationId: convId,
@@ -467,40 +519,28 @@ export const useStore = create<State>((set, get) => {
           executionMode: chatMode,
         });
 
-        const [detail, conversations] = await Promise.all([
-          api.conversationGet(convId),
-          api.conversationList(selectedProjectId),
-        ]);
-        set({
-          conversations,
-          messages: detail.messages,
-          trackedFiles: detail.files,
-          streamingText: "",
-        });
+        await reload();
         await get().refreshGitStatus();
         await refreshStatsAndFiles();
         api.providerUsage().then((quotaUsage) => set({ quotaUsage })).catch(() => {});
+        return { ok: true, conversationId: convId };
       } catch (e) {
-        set({ error: errorMessage(e), streamingText: "" });
+        set({ error: errorMessage(e) });
+        if (convId) await reload().catch(() => {});
+        return { ok: false, conversationId: convId };
       } finally {
-        set({ sending: false });
+        set({ runningId: null, streamingText: "" });
       }
     },
 
     cancelRun: async () => {
-      const cid = get().selectedConversationId;
-      if (!cid) return;
-      await api.agentRunCancel(cid).catch(() => {});
+      const id = get().runningId;
+      if (id && id !== "new") await api.agentRunCancel(id).catch(() => {});
     },
 
     trackFile: (relPath, action = "referenced") =>
       guard(async () => {
-        let convId = get().selectedConversationId;
-        if (!convId) {
-          await get().newChat();
-          convId = get().selectedConversationId;
-        }
-        if (!convId) return;
+        const convId = get().selectedConversationId ?? (await createConversation());
         await api.conversationTrackFile({
           conversationId: convId,
           projectId: get().selectedProjectId,

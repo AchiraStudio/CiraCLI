@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { motion } from "motion/react";
 import {
+  ChevronsUpDown,
   FolderGit2,
   FolderTree,
   MessageSquare,
@@ -8,11 +10,11 @@ import {
   PanelLeft,
   PanelRight,
   Plug,
-  SlidersHorizontal,
   Sun,
   TerminalSquare,
 } from "lucide-react";
 import { CenterView, useStore } from "../store";
+import { spring } from "../ui/motion";
 
 const win = getCurrentWindow();
 
@@ -28,7 +30,6 @@ export default function TitleBar() {
   const {
     projects,
     selectedProjectId,
-    projectStats,
     centerView,
     setCenterView,
     leftOpen,
@@ -36,10 +37,7 @@ export default function TitleBar() {
     toggleLeft,
     toggleRight,
     mcpServers,
-    setModelModalOpen,
-    activeProvider,
-    activeModel,
-    providers,
+    setPalette,
     theme,
     toggleTheme,
   } = useStore();
@@ -55,18 +53,18 @@ export default function TitleBar() {
 
   const project = projects.find((p) => p.id === selectedProjectId);
   const activeMcps = mcpServers.filter((m) => m.enabled).length;
-  const provName = providers.find((p) => p.id === activeProvider)?.binary ?? activeProvider;
+  const themeLabel = theme === "light" ? "Switch to dark mode" : "Switch to light mode";
 
   return (
     <header className="titlebar" data-tauri-drag-region>
       <div className="titlebar-left" data-tauri-drag-region>
         <button
           type="button"
-          className={`icon-btn ${leftOpen ? "active" : ""}`}
+          className="icon-btn"
           onClick={toggleLeft}
           aria-expanded={leftOpen}
-          aria-label={leftOpen ? "Collapse left sidebar" : "Expand left sidebar"}
-          title={leftOpen ? "Collapse left sidebar" : "Expand left sidebar"}
+          aria-label={leftOpen ? "Hide sidebar" : "Show sidebar"}
+          title={leftOpen ? "Hide sidebar (Ctrl+B)" : "Show sidebar (Ctrl+B)"}
         >
           <PanelLeft size={15} aria-hidden="true" />
         </button>
@@ -80,68 +78,65 @@ export default function TitleBar() {
           </span>
         </div>
 
-        {project && (
-          <div className="project-chip" data-tauri-drag-region title={project.root}>
-            <FolderGit2 size={13} aria-hidden="true" />
-            <span className="project-chip-name">{project.name}</span>
-            {projectStats?.gitBranch && (
-              <span className="branch-pill">{projectStats.gitBranch}</span>
-            )}
-          </div>
-        )}
+        <button
+          type="button"
+          className="workspace-chip"
+          onClick={() => setPalette("workspace")}
+          title={project ? `${project.root}\nSwitch workspace` : "Switch workspace"}
+          aria-haspopup="dialog"
+        >
+          {project ? <FolderGit2 size={13} aria-hidden="true" /> : <MessageSquare size={13} aria-hidden="true" />}
+          <motion.span
+            key={selectedProjectId ?? "general"}
+            className="workspace-chip-name"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={spring}
+          >
+            {project?.name ?? "General chat"}
+          </motion.span>
+          <ChevronsUpDown size={12} aria-hidden="true" />
+        </button>
       </div>
 
-      <nav className="titlebar-center" aria-label="Workspace views">
+      <nav className="titlebar-center" aria-label="Views">
         {NAV_ITEMS.map(({ id, label, Icon }) => (
           <button
             key={id}
             type="button"
             className={centerView === id ? "seg-btn on" : "seg-btn"}
             aria-current={centerView === id ? "page" : undefined}
+            aria-label={label}
             onClick={() => setCenterView(id)}
           >
+            {centerView === id && <motion.span layoutId="nav-pill" className="seg-pill" transition={spring} />}
             <Icon size={13} aria-hidden="true" />
-            <span>{label}</span>
-            {id === "mcp" && activeMcps > 0 && (
-              <span className="seg-badge">{activeMcps}</span>
-            )}
+            <span className="seg-label">{label}</span>
+            {id === "mcp" && activeMcps > 0 && <span className="seg-badge">{activeMcps}</span>}
           </button>
         ))}
       </nav>
 
       <div className="titlebar-right" data-tauri-drag-region>
-        <button
-          type="button"
-          className="title-model-btn"
-          onClick={() => setModelModalOpen(true)}
-          title="Select Agent CLI & Model (Ctrl+M)"
-        >
-          <SlidersHorizontal size={12} aria-hidden="true" />
-          <span>{provName}: {activeModel}</span>
+        <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={themeLabel} title={themeLabel}>
+          <motion.span
+            key={theme}
+            className="icon-swap"
+            initial={{ rotate: -90, scale: 0.4 }}
+            animate={{ rotate: 0, scale: 1 }}
+            transition={spring}
+          >
+            {theme === "light" ? <Moon size={15} aria-hidden="true" /> : <Sun size={15} aria-hidden="true" />}
+          </motion.span>
         </button>
 
         <button
           type="button"
           className="icon-btn"
-          onClick={toggleTheme}
-          aria-pressed={theme === "dark"}
-          aria-label={theme === "light" ? "Switch to dark mode" : "Switch to light mode"}
-          title={theme === "light" ? "Switch to dark mode" : "Switch to light mode"}
-        >
-          {theme === "light" ? (
-            <Moon size={15} aria-hidden="true" />
-          ) : (
-            <Sun size={15} aria-hidden="true" />
-          )}
-        </button>
-
-        <button
-          type="button"
-          className={`icon-btn ${rightOpen ? "active" : ""}`}
           onClick={toggleRight}
           aria-expanded={rightOpen}
-          aria-label={rightOpen ? "Collapse inspector sidebar" : "Expand inspector sidebar"}
-          title={rightOpen ? "Collapse inspector sidebar" : "Expand inspector sidebar"}
+          aria-label={rightOpen ? "Hide inspector" : "Show inspector"}
+          title={rightOpen ? "Hide inspector" : "Show inspector"}
         >
           <PanelRight size={15} aria-hidden="true" />
         </button>
@@ -168,12 +163,7 @@ export default function TitleBar() {
               </svg>
             )}
           </button>
-          <button
-            type="button"
-            className="close"
-            aria-label="Close window"
-            onClick={() => win.close()}
-          >
+          <button type="button" className="close" aria-label="Close window" onClick={() => win.close()}>
             <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
               <path d="M0 0l10 10M10 0L0 10" stroke="currentColor" strokeWidth="1.2" />
             </svg>

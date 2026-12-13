@@ -6,6 +6,7 @@ use std::{path::Path, sync::Mutex};
 const MIGRATIONS: &[&str] = &[
     include_str!("migrations/001_init.sql"),
     include_str!("migrations/002_workspace_ui.sql"),
+    include_str!("migrations/003_archive.sql"),
 ];
 
 pub struct Db(pub Mutex<Connection>);
