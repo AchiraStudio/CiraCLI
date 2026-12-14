@@ -1,6 +1,6 @@
 [package]
 name = "ciracli"
-version = "0.1.2"
+version = "0.1.3"
 description = "CiraCLI"
 authors = ["you"]
 edition = "2024"
