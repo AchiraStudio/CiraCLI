@@ -7,7 +7,7 @@ static SECRETS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)(sk-[A-Za-z0-9_\-]{12,}|AIza[0-9A-Za-z_\-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abpr]-[A-Za-z0-9\-]{10,}",
         r"|AKIA[0-9A-Z]{16}|bearer\s+[A-Za-z0-9._\-]{12,}",
-        r#"|(?:api[_-]?key|token|secret|password|authorization)["']?\s*[:=]\s*["']?[^\s"',}]{6,})"#,
+        r#"|(?:api[_-]?key|token|secret|password|authorization)["']?\s*[:=]\s*["']?(?:bearer\s+)?[^\s"',}]{6,})"#,
     ))
     .expect("valid pattern")
 });
