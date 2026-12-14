@@ -1,7 +1,6 @@
 import { useState } from "react";
-import { RefreshCw, RotateCcw, Square } from "lucide-react";
+import { RefreshCw, Square } from "lucide-react";
 import { usePick } from "../store";
-import { shortProvider } from "../labels";
 import { tools } from "../tools-api";
 import FileTree from "./FileTree";
 import Module from "./Module";
@@ -32,7 +31,6 @@ function resetText(at: string | null) {
 
 export default function RightBar() {
   const {
-    retryRun,
     selectedProjectId,
     projects,
     projectStats,
@@ -50,8 +48,6 @@ export default function RightBar() {
     skills,
     toggleSkill,
     activeRuns,
-    agentRuns,
-    jumpToRunConversation,
     cancelRun,
     setCenterView,
     openChangeReview,
@@ -65,7 +61,6 @@ export default function RightBar() {
     graph,
     setFilesTab,
   } = usePick(
-    "retryRun",
     "selectedProjectId",
     "projects",
     "projectStats",
@@ -83,8 +78,6 @@ export default function RightBar() {
     "skills",
     "toggleSkill",
     "activeRuns",
-    "agentRuns",
-    "jumpToRunConversation",
     "cancelRun",
     "setCenterView",
     "openChangeReview",
@@ -112,6 +105,14 @@ export default function RightBar() {
 
   const liveRunList = Object.values(activeRuns);
   const runningCount = liveRunList.length;
+  // Only commands that are still executing. A run that stops drops out of activeRuns, so the list clears with it.
+  const liveCommands = liveRunList.flatMap((run) =>
+    run.streamingParts.flatMap((part) =>
+      part.type === "step" && part.kind === "command" && !part.done
+        ? [{ conversationId: run.conversationId, step: part }]
+        : [],
+    ),
+  );
   const activeMcps = mcpServers.filter((s) => s.enabled).length;
   const activeSkills = skills.filter((s) => s.enabled).length;
   const pinnedNotes = projectKnowledge.filter((k) => k.pinned).length;
@@ -179,73 +180,33 @@ export default function RightBar() {
           </div>
         </Module>
 
-        {(agentRuns.length > 0 || runningCount > 0) && (
-          <Module
-            id="runs"
-            title="Runs"
-            summary={runningCount > 0 ? `${runningCount} running` : undefined}
-            summaryTone="accent"
-            defaultOpen={runningCount > 0}
-          >
+        {liveCommands.length > 0 && (
+          <Module id="runs" title="Running" summary={String(liveCommands.length)} summaryTone="accent" defaultOpen>
             <ul className="run-list">
-              {agentRuns.slice(0, 5).map((r) => {
-                const live = activeRuns[r.conversationId];
-                const isRunning = r.status === "running" || r.status === "queued" || Boolean(live);
-                const failed = ["failed", "timed_out", "interrupted", "cancelled"].includes(r.status) && !live;
-                const state = r.status === "queued" ? "queued" : isRunning ? "running" : r.status.replace("_", " ");
-                return (
-                  <li key={r.id} className={`run-row ${isRunning ? "is-running" : ""}`}>
-                    <button
-                      type="button"
-                      className="run-row-main"
-                      onClick={() => jumpToRunConversation(r)}
-                      title={`${r.promptPreview || "Agent run"}\n${shortProvider(r.provider)}, ${state}`}
-                    >
-                      <span className="run-row-top">
-                        <span
-                          className={`run-dot ${isRunning && r.status !== "queued" ? "running" : r.status}`}
-                          aria-hidden="true"
-                        />
-                        <span className="run-prompt">{r.promptPreview || "Agent run"}</span>
-                        <span className="sr-only">{state}</span>
-                      </span>
-                      {isRunning && <span className="run-meta">{live?.streamingActivity ?? state}</span>}
-                    </button>
-                    {failed && (
-                      <button
-                        type="button"
-                        className="mini-icon row-extra"
-                        onClick={() => void retryRun(r)}
-                        title="Send this request again"
-                        aria-label="Retry run"
-                      >
-                        <RotateCcw size={11} aria-hidden="true" />
-                      </button>
-                    )}
-                    {isRunning && (
-                      <button
-                        type="button"
-                        className="mini-icon danger"
-                        onClick={() => cancelRun(r.conversationId)}
-                        title="Stop this run"
-                        aria-label="Stop run"
-                      >
-                        <Square size={11} fill="currentColor" aria-hidden="true" />
-                      </button>
-                    )}
-                  </li>
-                );
-              })}
+              {liveCommands.map(({ conversationId, step }) => (
+                <li key={`${conversationId}-${step.id}`} className="run-row is-running">
+                  <div className="run-row-main" title={step.title}>
+                    <span className="run-row-top">
+                      <span className="run-dot running" aria-hidden="true" />
+                      <span className="run-prompt">{step.title}</span>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="mini-icon danger"
+                    onClick={() => cancelRun(conversationId)}
+                    title="Stop this run"
+                    aria-label="Stop run"
+                  >
+                    <Square size={11} fill="currentColor" aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
             </ul>
             <div className="acc-links">
               {runningCount > 1 && (
                 <button type="button" className="acc-link-btn" onClick={() => void tools.cancelAllRuns()}>
                   Stop all
-                </button>
-              )}
-              {selectedProjectId && (
-                <button type="button" className="acc-link-btn" onClick={() => setCenterView("tasks")}>
-                  Task board
                 </button>
               )}
             </div>
