@@ -24,6 +24,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: src-tauri }
       - run: npm ci
+      - name: Download cloudflared sidecar
+        run: |
+          New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile "src-tauri/binaries/cloudflared-x86_64-pc-windows-msvc.exe"
       - name: Check the tag matches the app version
         shell: bash
         run: node scripts/release.mjs check "$GITHUB_REF_NAME"

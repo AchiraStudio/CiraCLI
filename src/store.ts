@@ -30,6 +30,7 @@ import {
   ProjectStats,
   ProviderStatus,
   QuotaUsageItem,
+  RemoteStatus,
   Skill,
   SkillDirectory,
   SkillUpsertInput,
@@ -67,6 +68,19 @@ export interface LiveRunState {
   streamingParts: Part[];
   streamingActivity: string | null;
   streamingAttachments: Attachment[];
+  /** Sent from somewhere else; this window only follows it. */
+  external?: boolean;
+}
+
+export interface QueuedMessage {
+  id: string;
+  conversationId: string;
+  prompt: string;
+  attachments: Attachment[];
+  provider: string;
+  model: string;
+  mode: ChatMode;
+  createdAt: number;
 }
 
 const CONTEXT_KEY = "ciracli.context";
@@ -114,6 +128,10 @@ interface State {
 
   /** Concurrent in-flight runs keyed by conversationId. */
   activeRuns: Record<string, LiveRunState>;
+  /** Queued follow-up messages keyed by conversationId. */
+  messageQueues: Record<string, QueuedMessage[]>;
+  /** Conversations whose queue paused after a cancelled or failed run. */
+  pausedQueues: Record<string, boolean>;
   /** Persisted run history (running + recent). */
   agentRuns: AgentRun[];
   palette: PaletteMode | null;
@@ -132,6 +150,8 @@ interface State {
   leftOpen: boolean;
   rightOpen: boolean;
   modelModalOpen: boolean;
+  remoteModalOpen: boolean;
+  remoteStatus: RemoteStatus | null;
   previewFile: FilePreview | null;
   error: string | null;
   notice: string | null;
@@ -166,6 +186,8 @@ interface State {
   upsertKnowledge: (input: ProjectKnowledgeInput) => Promise<void>;
   removeKnowledge: (id: string) => Promise<void>;
   refreshRuns: () => Promise<void>;
+  /** Reloads live runs and the open chat. */
+  resync: () => Promise<void>;
   clearError: () => void;
   showError: (msg: string) => void;
   clearNotice: () => void;
@@ -179,6 +201,8 @@ interface State {
   setLeftOpen: (open: boolean) => void;
   setRightOpen: (open: boolean) => void;
   setModelModalOpen: (open: boolean) => void;
+  setRemoteModalOpen: (open: boolean) => void;
+  refreshRemoteStatus: () => Promise<void>;
   setProviderAndModel: (providerId: string, modelId: string) => Promise<void>;
   setChatMode: (mode: ChatMode) => void;
 
@@ -208,6 +232,11 @@ interface State {
     /** Sends to another chat without switching to it, as that chat's agent. */
     options?: { conversationId?: string; provider?: string; model?: string; mode?: ChatMode },
   ) => Promise<{ ok: boolean; conversationId: string | null; reply?: string; cancelled?: boolean }>;
+  enqueueMessage: (prompt: string, attachments?: Attachment[], conversationId?: string) => void;
+  editQueuedMessage: (conversationId: string, id: string, prompt: string) => void;
+  removeQueuedMessage: (conversationId: string, id: string) => void;
+  clearQueuedMessages: (conversationId: string) => void;
+  dispatchNextQueued: (conversationId: string) => Promise<void>;
   cancelRun: (conversationId?: string) => Promise<void>;
   trackFile: (relPath: string, action?: string) => Promise<void>;
   openFilePreview: (relPath: string) => Promise<void>;
@@ -309,7 +338,7 @@ export const useStore = create<State>((set, get) => {
       provider: activeProvider,
       model: activeModel,
       mode: chatMode,
-      contextLimit: Math.max(mod?.contextLimit ?? 0, prov?.contextLimit ?? 0, 1_000_000),
+      contextLimit: mod?.contextLimit || prov?.contextLimit || 200_000,
     });
     set({
       selectedConversationId: conv.id,
@@ -349,6 +378,46 @@ export const useStore = create<State>((set, get) => {
       set({ projectKnowledge: [], gitCheckpoints: [] });
     }
   };
+
+  /** Mirrors a run this window did not send, so it streams here as well. */
+  const followRun = (run: AgentRun) => {
+    const id = run.conversationId;
+    const live = get().activeRuns[id];
+    const going = run.status === "running" || run.status === "queued";
+    if (going && !live) {
+      const mirrored: LiveRunState = {
+        conversationId: id,
+        provider: run.provider,
+        model: run.model,
+        startedAt: Date.now(),
+        streamingParts: [],
+        streamingActivity: null,
+        streamingAttachments: [],
+        external: true,
+      };
+      set((s) => ({ activeRuns: { ...s.activeRuns, [id]: mirrored } }));
+      void reloadChat(id);
+    } else if (!going && live?.external) {
+      set((s) => {
+        const activeRuns = { ...s.activeRuns };
+        delete activeRuns[id];
+        return { activeRuns };
+      });
+      void reloadChat(id).then(() => {
+        if (run.status === "completed") void get().dispatchNextQueued(id);
+      });
+    }
+  };
+
+  const reloadChat = (id: string) =>
+    guard(async () => {
+      set({ conversations: await api.conversationList(get().selectedProjectId) });
+      if (get().selectedConversationId !== id) return;
+      const detail = await api.conversationGet(id);
+      if (get().selectedConversationId !== id) return;
+      set({ messages: detail.messages, trackedFiles: detail.files });
+      await refreshStatsAndFiles();
+    });
 
   return {
     theme: readInitialTheme(),
@@ -467,6 +536,8 @@ export const useStore = create<State>((set, get) => {
     activeModel: "",
     chatMode: "chat",
     activeRuns: {},
+    messageQueues: {},
+    pausedQueues: {},
     agentRuns: [],
     palette: null,
     mcpServers: [],
@@ -482,6 +553,8 @@ export const useStore = create<State>((set, get) => {
     leftOpen: true,
     rightOpen: true,
     modelModalOpen: false,
+    remoteModalOpen: false,
+    remoteStatus: null,
     previewFile: null,
     error: null,
     notice: null,
@@ -513,13 +586,18 @@ export const useStore = create<State>((set, get) => {
     setLeftOpen: (leftOpen) => set({ leftOpen }),
     setRightOpen: (rightOpen) => set({ rightOpen }),
     setModelModalOpen: (modelModalOpen) => set({ modelModalOpen }),
+    setRemoteModalOpen: (remoteModalOpen) => set({ remoteModalOpen }),
+    refreshRemoteStatus: async () => {
+      const remoteStatus = await api.remoteStatus().catch(() => null);
+      if (remoteStatus) set({ remoteStatus });
+    },
     closeFilePreview: () => set({ previewFile: null }),
     setChatMode: (chatMode) => set({ chatMode }),
 
     setProviderAndModel: async (providerId, modelId) => {
       const prov = get().providers.find((p) => p.id === providerId);
       const mod = prov?.models.find((m) => m.id === modelId);
-      const limit = Math.max(mod?.contextLimit ?? 0, prov?.contextLimit ?? 0, 1_000_000);
+      const limit = mod?.contextLimit || prov?.contextLimit || 200_000;
       set({ activeProvider: providerId, activeModel: modelId });
       saveChoice(providerId, modelId);
       // Keep the sidebar's badge for this chat in step.
@@ -632,6 +710,24 @@ export const useStore = create<State>((set, get) => {
         set({ agentRuns });
       }),
 
+    resync: () =>
+      guard(async () => {
+        const runs = await api.agentRunList(get().selectedProjectId, 25);
+        set({ agentRuns: runs });
+        // A mirrored run that ended while we were away is dropped first.
+        const going = new Set(
+          runs.filter((r) => r.status === "running" || r.status === "queued").map((r) => r.conversationId),
+        );
+        set((s) => ({
+          activeRuns: Object.fromEntries(
+            Object.entries(s.activeRuns).filter(([id, r]) => !r.external || going.has(id)),
+          ),
+        }));
+        runs.forEach(followRun);
+        const current = get().selectedConversationId;
+        if (current) await reloadChat(current);
+      }),
+
     bootstrap: () =>
       guard(async () => {
         if (!listening) {
@@ -684,6 +780,13 @@ export const useStore = create<State>((set, get) => {
               };
             });
           });
+          await listen<{ conversationId: string; tokens: number }>("agent:context", ({ payload }) => {
+            set((s) =>
+              s.stats && s.selectedConversationId === payload.conversationId
+                ? { stats: { ...s.stats, context: { ...s.stats.context, usedTokens: payload.tokens, isEstimated: false } } }
+                : s,
+            );
+          });
           await listen<AgentMediaEvent>("agent:media", ({ payload }) => {
             set((s) => {
               const run = s.activeRuns[payload.conversationId];
@@ -711,8 +814,23 @@ export const useStore = create<State>((set, get) => {
                 if (aRun !== bRun) return aRun - bRun;
                 return b.startedAt.localeCompare(a.startedAt);
               });
-              return { agentRuns: next.slice(0, 30) };
+                return { agentRuns: next.slice(0, 30) };
+              });
+              followRun(payload);
             });
+          // Sent by the remote bridge after it reconnects.
+          await listen("remote:resync", () => void get().resync());
+          await listen<RemoteStatus>("remote:status-changed", ({ payload }) => {
+            set({ remoteStatus: payload });
+          });
+          await listen<string>("remote:conversations-changed", async ({ payload: cid }) => {
+            const { selectedProjectId, selectedConversationId } = get();
+            const conversations = await api.conversationList(selectedProjectId).catch(() => null);
+            if (conversations) set({ conversations });
+            if (selectedConversationId && selectedConversationId === cid) {
+              const detail = await api.conversationGet(cid).catch(() => null);
+              if (detail) set({ messages: detail.messages, trackedFiles: detail.files });
+            }
           });
         }
         set({ bootstrapping: true });
@@ -979,6 +1097,8 @@ export const useStore = create<State>((set, get) => {
         if (stillViewing()) set({ messages: detail.messages, trackedFiles: detail.files });
       };
 
+      let turnCancelled = false;
+      let turnFailed = false;
       try {
         convId ??= await createConversation();
         const display = clean || attachments.map((a) => a.name).join(", ");
@@ -998,7 +1118,7 @@ export const useStore = create<State>((set, get) => {
           activeRuns: { ...s.activeRuns, [convId!]: liveRun },
           conversations: s.conversations.map((c) =>
             c.id === convId && c.title === "New chat"
-              ? { ...c, title: display.replace(/\s+/g, " ").slice(0, 52) }
+              ? { ...c, title: display.replace(/\s+/g, " ").slice(0, 48) }
               : c,
           ),
           messages:
@@ -1040,6 +1160,7 @@ export const useStore = create<State>((set, get) => {
         await get().refreshGitStatus();
         await refreshStatsAndFiles();
         api.providerUsage().then((quotaUsage) => set({ quotaUsage })).catch(() => {});
+        turnCancelled = Boolean(turnResult.cancelled);
         return {
           ok: true,
           conversationId: convId,
@@ -1047,18 +1168,112 @@ export const useStore = create<State>((set, get) => {
           cancelled: turnResult.cancelled,
         };
       } catch (e) {
+        turnFailed = true;
         set({ error: errorMessage(e) });
         if (convId) await reload().catch(() => {});
+        // Over Remote Control a lost connection does not stop the run itself.
+        queueMicrotask(() => void get().resync());
         return { ok: false, conversationId: convId };
       } finally {
         if (convId) {
+          const cid = convId;
           set((s) => {
             const next = { ...s.activeRuns };
-            delete next[convId!];
-            return { activeRuns: next };
+            delete next[cid];
+            const hasQueued = (s.messageQueues[cid]?.length ?? 0) > 0;
+            return {
+              activeRuns: next,
+              pausedQueues: (turnCancelled || turnFailed) && hasQueued
+                ? { ...s.pausedQueues, [cid]: true }
+                : s.pausedQueues,
+            };
           });
+          if (!turnCancelled && !turnFailed && (get().messageQueues[cid]?.length ?? 0) > 0) {
+            queueMicrotask(() => void get().dispatchNextQueued(cid));
+          }
         }
       }
+    },
+
+    enqueueMessage: (prompt, attachments = [], conversationId) => {
+      const clean = prompt.trim();
+      const cid = conversationId ?? get().selectedConversationId;
+      if (!cid || (!clean && attachments.length === 0)) return;
+      const { activeProvider, activeModel, chatMode } = get();
+      const item: QueuedMessage = {
+        id: crypto.randomUUID(),
+        conversationId: cid,
+        prompt: clean,
+        attachments,
+        provider: activeProvider,
+        model: activeModel,
+        mode: chatMode,
+        createdAt: Date.now(),
+      };
+      set((s) => ({
+        messageQueues: {
+          ...s.messageQueues,
+          [cid]: [...(s.messageQueues[cid] ?? []), item],
+        },
+      }));
+    },
+
+    editQueuedMessage: (conversationId, id, prompt) => {
+      const clean = prompt.trim();
+      set((s) => {
+        const current = s.messageQueues[conversationId] ?? [];
+        const updated = current.flatMap((m) => {
+          if (m.id !== id) return [m];
+          if (!clean && m.attachments.length === 0) return [];
+          return [{ ...m, prompt: clean }];
+        });
+        return {
+          messageQueues: { ...s.messageQueues, [conversationId]: updated },
+        };
+      });
+    },
+
+    removeQueuedMessage: (conversationId, id) => {
+      set((s) => {
+        const updated = (s.messageQueues[conversationId] ?? []).filter((m) => m.id !== id);
+        const pausedQueues = { ...s.pausedQueues };
+        if (updated.length === 0) delete pausedQueues[conversationId];
+        return {
+          messageQueues: { ...s.messageQueues, [conversationId]: updated },
+          pausedQueues,
+        };
+      });
+    },
+
+    clearQueuedMessages: (conversationId) => {
+      set((s) => {
+        const messageQueues = { ...s.messageQueues };
+        delete messageQueues[conversationId];
+        const pausedQueues = { ...s.pausedQueues };
+        delete pausedQueues[conversationId];
+        return { messageQueues, pausedQueues };
+      });
+    },
+
+    dispatchNextQueued: async (conversationId) => {
+      if (get().activeRuns[conversationId]) return;
+      const queue = get().messageQueues[conversationId] ?? [];
+      if (queue.length === 0) return;
+      const [next, ...rest] = queue;
+      set((s) => {
+        const pausedQueues = { ...s.pausedQueues };
+        delete pausedQueues[conversationId];
+        return {
+          messageQueues: { ...s.messageQueues, [conversationId]: rest },
+          pausedQueues,
+        };
+      });
+      await get().sendPrompt(next.prompt, next.attachments, {
+        conversationId,
+        provider: next.provider,
+        model: next.model,
+        mode: next.mode,
+      });
     },
 
     cancelRun: async (conversationId) => {

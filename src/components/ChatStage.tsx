@@ -35,6 +35,7 @@ import { providerLabel } from "../labels";
 import { rise, softSpring, spring } from "../ui/motion";
 import AttachmentStrip from "./AttachmentStrip";
 import Composer from "./Composer";
+import QueuedMessages from "./QueuedMessages";
 import Markdown from "./Markdown";
 import Timeline from "./Timeline";
 import ContextModal from "./ContextModal";
@@ -358,7 +359,7 @@ function Working({
 }
 
 export default function ChatStage() {
-  const { bootstrapping, projects, selectedProjectId, projectStats, gitChanges, conversations, selectedConversationId, messages, activeRuns, leftOpen, sendPrompt, retryMessage, regenerateMessage, deleteMessage, forkChat, newChat, selectProject, openFolder, openChangeReview, setPalette } = usePick("bootstrapping", "projects", "selectedProjectId", "projectStats", "gitChanges", "conversations", "selectedConversationId", "messages", "activeRuns", "leftOpen", "sendPrompt", "retryMessage", "regenerateMessage", "deleteMessage", "forkChat", "newChat", "selectProject", "openFolder", "openChangeReview", "setPalette");
+  const { bootstrapping, projects, selectedProjectId, projectStats, gitChanges, conversations, selectedConversationId, messages, activeRuns, leftOpen, sendPrompt, enqueueMessage, retryMessage, regenerateMessage, deleteMessage, forkChat, newChat, selectProject, openFolder, openChangeReview, setPalette, setRemoteModalOpen } = usePick("bootstrapping", "projects", "selectedProjectId", "projectStats", "gitChanges", "conversations", "selectedConversationId", "messages", "activeRuns", "leftOpen", "sendPrompt", "enqueueMessage", "retryMessage", "regenerateMessage", "deleteMessage", "forkChat", "newChat", "selectProject", "openFolder", "openChangeReview", "setPalette", "setRemoteModalOpen");
 
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [pendingFiles, setPendingFiles] = useState<Record<string, Attachment[]>>({});
@@ -408,8 +409,19 @@ export default function ChatStage() {
   async function submit() {
     const text = draft;
     const atts = attachments;
+    const cmd = text.trim().toLowerCase();
+    if (atts.length === 0 && (cmd === "/rc" || cmd === "/remote-control")) {
+      setDraft("");
+      setRemoteModalOpen(true);
+      return;
+    }
+    if (!text.trim() && atts.length === 0) return;
     setDraft("");
     setPendingFiles((p) => ({ ...p, [draftKey]: [] }));
+    if (working && selectedConversationId) {
+      enqueueMessage(text, atts, selectedConversationId);
+      return;
+    }
     setAtBottom(true);
     const { ok, conversationId } = await sendPrompt(text, atts);
     // A first message creates the chat, so give the text back under its new id.
@@ -587,6 +599,9 @@ export default function ChatStage() {
             </motion.button>
           )}
         </AnimatePresence>
+        {selectedConversationId && (
+          <QueuedMessages conversationId={selectedConversationId} working={working} />
+        )}
         <Composer
           draft={draft}
           setDraft={setDraft}

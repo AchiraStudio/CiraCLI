@@ -27,6 +27,7 @@ Antigravity and the rest.
 | **Review** | Diffs, staging, commits, branches, pull and push, checkpoints, and your build and test commands. |
 | **Tasks** | Plan a goal, approve the steps, run them side by side in git worktrees, then accept, revise or reject. |
 | **Tools** | MCP servers and skills managed in one place, built-in terminals, a code map, usage limits. |
+| **Remote Control** | Type `/rc` to chat with your agents from a phone or browser. The link carries a private token; anyone who has it can run your agents, so keep it to yourself. |
 | **Yours** | Local data, backup and restore, keys in Windows Credential Manager, automatic updates. |
 
 ## Agents

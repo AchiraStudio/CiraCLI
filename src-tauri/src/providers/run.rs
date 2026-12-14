@@ -32,6 +32,10 @@ pub struct RunInput<'a> {
     pub env: &'a [(String, String)],
     pub mcp_cfg_path: &'a Path,
     pub cwd: &'a Path,
+    /// CLI session to continue, empty for a fresh one.
+    pub resume: &'a str,
+    /// Skills Claude Code loads on demand.
+    pub plugin_dir: Option<&'a Path>,
     /// Argument template of a custom CLI.
     pub custom_args: &'a [String],
 }
@@ -143,6 +147,12 @@ pub fn build_command(input: &RunInput<'_>) -> PreparedCommand {
             if let Some(eff) = effort {
                 cmd.args(["--effort", eff]);
             }
+            if !input.resume.is_empty() {
+                cmd.args(["--resume", input.resume]);
+            }
+            if let Some(dir) = input.plugin_dir {
+                cmd.args(["--plugin-dir", &dir.to_string_lossy()]);
+            }
             let perm_mode = match input.mode {
                 "plan" => "plan",
                 "auto" => "auto",
@@ -177,6 +187,9 @@ pub fn build_command(input: &RunInput<'_>) -> PreparedCommand {
             cmd.args(["--print=", "--input-format", "stream-json", "--output-format", "stream-json"]);
             if !input.model.is_empty() && input.model != "auto" {
                 cmd.args(["--model", input.model]);
+            }
+            if !input.resume.is_empty() {
+                cmd.args(["--conversation", input.resume]);
             }
             let agy_mode = match input.mode {
                 "plan" => "plan",
@@ -287,6 +300,8 @@ pub fn run_once(input: &RunInput<'_>, on_spawn: impl FnOnce(u32)) -> Option<Stri
 pub enum StreamEvent {
     Text(String),
     Step(Step),
+    /// Tokens now in the model's context window.
+    Context(i64),
 }
 
 #[derive(Debug, Default)]
@@ -296,6 +311,13 @@ pub struct StreamState {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cost_usd: f64,
+    /// What the last model request held plus its reply: the real context size.
+    /// `input_tokens` is summed over every step of a turn, so it is not this.
+    pub context_tokens: i64,
+    /// The model's window, when the CLI says.
+    pub context_window: i64,
+    pub session_id: Option<String>,
+    model: String,
     pub is_error: bool,
     /// The CLI sent its closing event; anything after it is not part of the turn.
     pub finished: bool,
@@ -356,6 +378,19 @@ impl StreamState {
         }
     }
 
+    fn set_context(&mut self, usage: &Value, events: &mut Vec<StreamEvent>) {
+        let n = |key: &str| usage.get(key).and_then(Value::as_i64).unwrap_or(0);
+        let total = n("input_tokens")
+            + n("cache_read_input_tokens")
+            + n("cache_creation_input_tokens")
+            + n("cache_read_tokens")
+            + n("output_tokens");
+        if total > 0 && total != self.context_tokens {
+            self.context_tokens = total;
+            events.push(StreamEvent::Context(total));
+        }
+    }
+
     pub fn feed_line(&mut self, provider: &str, line: &str) -> Vec<StreamEvent> {
         match provider {
             "claude_code" => self.feed_claude(line),
@@ -392,7 +427,17 @@ impl StreamState {
         match val.get("type").and_then(Value::as_str).unwrap_or_default() {
             // A sub-agent's inner messages are not part of this reply.
             "stream_event" | "assistant" if val.get("parent_tool_use_id").is_some_and(|p| !p.is_null()) => {}
+            "system" if val["subtype"] == "init" => {
+                self.session_id = val["session_id"].as_str().map(String::from);
+                self.model = val["model"].as_str().unwrap_or_default().to_string();
+            }
             "stream_event" => {
+                if val.pointer("/event/type").and_then(Value::as_str) == Some("message_delta")
+                    && let Some(usage) = val.pointer("/event/usage")
+                    && usage.get("input_tokens").is_some()
+                {
+                    self.set_context(usage, &mut events);
+                }
                 // Two text blocks with nothing between them still read as two.
                 if val.pointer("/event/content_block/type").and_then(Value::as_str) == Some("text")
                     && matches!(self.timeline.parts.last(), Some(Part::Text { text }) if !text.ends_with('\n'))
@@ -414,6 +459,10 @@ impl StreamState {
                 }
             }
             "assistant" => {
+                // A later `message_delta` has the final output count.
+                if let Some(usage) = val.pointer("/message/usage") {
+                    self.set_context(usage, &mut events);
+                }
                 if let Some(blocks) = val.pointer("/message/content").and_then(Value::as_array) {
                     for block in blocks {
                         if block.get("type").and_then(Value::as_str) == Some("tool_use") {
@@ -483,6 +532,15 @@ impl StreamState {
                         + usage.get("cache_creation_input_tokens").and_then(Value::as_i64).unwrap_or(0);
                     self.output_tokens = usage.get("output_tokens").and_then(Value::as_i64).unwrap_or(0);
                 }
+                if let Some(models) = val.get("modelUsage").and_then(Value::as_object) {
+                    // Helper calls use smaller models, so prefer the chat's own.
+                    let window = |m: &Value| m["contextWindow"].as_i64().unwrap_or(0);
+                    self.context_window = models
+                        .get(&self.model)
+                        .map(window)
+                        .or_else(|| models.values().map(window).max())
+                        .unwrap_or(0);
+                }
                 self.cost_usd = val.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0);
                 self.is_error = val.get("is_error").and_then(Value::as_bool).unwrap_or(false);
                 self.finished = true;
@@ -543,6 +601,7 @@ impl StreamState {
                     .and_then(Value::as_str)
                 {
                     self.agy_conversation_id = Some(cid.to_string());
+                    self.session_id = Some(cid.to_string());
                 }
             }
             "step_update" => {
@@ -551,6 +610,11 @@ impl StreamState {
                     && let Some(cid) = body.get("conversation_id").and_then(Value::as_str)
                 {
                     self.agy_conversation_id = Some(cid.to_string());
+                    self.session_id = Some(cid.to_string());
+                }
+                // Per request; the closing `result` sums every turn of the session.
+                if let Some(usage) = body.get("usage") {
+                    self.set_context(usage, &mut events);
                 }
                 let step_type = body.get("step_type").and_then(Value::as_str).unwrap_or_default();
                 if step_type == "agent_response" {
@@ -660,6 +724,19 @@ mod tests {
         assert_eq!(s.final_text(), "Hi there");
         assert_eq!(s.input_tokens, 10);
         assert_eq!(s.output_tokens, 5);
+    }
+
+    #[test]
+    fn measures_context_from_the_last_request_not_the_turn_total() {
+        let mut s = StreamState::default();
+        s.feed_line("claude_code", r#"{"type":"system","subtype":"init","session_id":"s1","model":"big"}"#);
+        s.feed_line("claude_code", r#"{"type":"assistant","message":{"usage":{"input_tokens":2,"cache_creation_input_tokens":100,"cache_read_input_tokens":1000,"output_tokens":10},"content":[]}}"#);
+        assert_eq!(
+            s.feed_line("claude_code", r#"{"type":"stream_event","event":{"type":"message_delta","usage":{"input_tokens":2,"cache_read_input_tokens":2000,"output_tokens":50}}}"#),
+            vec![StreamEvent::Context(2052)]
+        );
+        s.feed_line("claude_code", r#"{"type":"result","usage":{"input_tokens":4,"cache_read_input_tokens":3000},"modelUsage":{"small":{"contextWindow":200000},"big":{"contextWindow":1000000}}}"#);
+        assert_eq!((s.context_tokens, s.context_window, s.session_id.as_deref()), (2052, 1_000_000, Some("s1")));
     }
 
     #[test]

@@ -4,6 +4,7 @@ import { ArrowDownToLine, ArrowUpFromLine, GitBranch, Plus } from "lucide-react"
 import { errorMessage } from "../api";
 import { usePick } from "../store";
 import { Branches, tools } from "../tools-api";
+import CustomSelect from "./CustomSelect";
 
 export default function GitBar({ projectId }: { projectId: string }) {
   const { gitChanges, refreshGitStatus, showError } = usePick("gitChanges", "refreshGitStatus", "showError");
@@ -46,19 +47,19 @@ export default function GitBar({ projectId }: { projectId: string }) {
     <section className="surface-card git-bar">
       <div className="git-bar-row">
         <GitBranch size={14} aria-hidden="true" />
-        <select
+        <CustomSelect
+          compact
           value={branches.current}
           disabled={busy}
           aria-label="Branch"
-          onChange={(e) => void act(() => tools.gitSwitch(projectId, e.target.value, false))}
-        >
-          {!branches.all.includes(branches.current) && <option value={branches.current}>{branches.current}</option>}
-          {branches.all.map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-        </select>
+          onChange={(branch) => void act(() => tools.gitSwitch(projectId, branch, false))}
+          options={[
+            ...(!branches.all.includes(branches.current)
+              ? [{ value: branches.current, label: branches.current }]
+              : []),
+            ...branches.all.map((name) => ({ value: name, label: name })),
+          ]}
+        />
         {newName === null ? (
           <button type="button" className="chip-btn" disabled={busy} onClick={() => setNewName("")}>
             <Plus size={12} aria-hidden="true" />

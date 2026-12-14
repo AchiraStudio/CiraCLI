@@ -427,31 +427,81 @@ pub fn render_skill_markdown(skill: &Skill) -> String {
     out
 }
 
-/// Writes enabled skills into `<base_dir>/managed_skills/<slug>/SKILL.md` so every
-/// skill (including custom in-app skills) has a readable path on disk for on-demand loading.
-pub fn write_managed_skills(base_dir: &Path, skills: &[Skill]) -> AppResult<PathBuf> {
-    let dir = base_dir.join("managed_skills");
-    std::fs::create_dir_all(&dir)?;
-    for s in skills.iter().filter(|s| s.enabled) {
-        if !s.source_path.trim().is_empty() && Path::new(&s.source_path).is_file() {
-            continue;
-        }
-        let skill_dir = dir.join(slugify(&s.name));
-        std::fs::create_dir_all(&skill_dir)?;
-        std::fs::write(skill_dir.join("SKILL.md"), render_skill_markdown(s))?;
+/// Copies a file unless the copy is already current.
+fn copy_newer(from: &Path, to: &Path) -> std::io::Result<()> {
+    let source = std::fs::metadata(from)?;
+    let current = std::fs::metadata(to).is_ok_and(|copy| {
+        copy.len() == source.len() && matches!((copy.modified(), source.modified()), (Ok(c), Ok(s)) if c >= s)
+    });
+    if !current {
+        std::fs::copy(from, to)?;
     }
-    Ok(dir)
+    Ok(())
 }
 
-fn resolved_skill_path(skill: &Skill, managed_dir: Option<&Path>) -> String {
-    let src = skill.source_path.trim();
-    if !src.is_empty() && Path::new(src).is_file() {
-        return src.to_string();
+/// Lays the skills out as a plugin, `<dir>/skills/<name>/SKILL.md`, which is how
+/// an agent can list them up front and open one only when it uses it. A skill
+/// kept in its own folder is copied with the files beside it.
+pub fn write_skill_plugin(dir: &Path, skills: &[Skill]) -> AppResult<()> {
+    let manifest = dir.join(".claude-plugin");
+    std::fs::create_dir_all(&manifest)?;
+    std::fs::write(
+        manifest.join("plugin.json"),
+        r#"{"name":"ciracli","version":"1.0.0","description":"Skills from CiraCLI"}"#,
+    )?;
+    let root = dir.join("skills");
+    std::fs::create_dir_all(&root)?;
+    let mut kept = HashSet::new();
+    for (name, skill) in skill_folders(skills) {
+        let target = root.join(&name);
+        std::fs::create_dir_all(&target)?;
+        let source = Path::new(skill.source_path.trim());
+        let entry = target.join("SKILL.md");
+        if source.is_file() {
+            copy_newer(source, &entry)?;
+            if source.file_name().is_some_and(|f| f.eq_ignore_ascii_case("SKILL.md"))
+                && let Some(folder) = source.parent()
+            {
+                for rel in collect_supporting_files(folder) {
+                    let to = target.join(&rel);
+                    if let Some(parent) = to.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    // One unreadable reference file must not lose the skill.
+                    let _ = copy_newer(&folder.join(&rel), &to);
+                }
+            }
+        } else {
+            std::fs::write(&entry, render_skill_markdown(skill))?;
+        }
+        kept.insert(name);
     }
-    if let Some(dir) = managed_dir {
-        return dir.join(slugify(&skill.name)).join("SKILL.md").to_string_lossy().to_string();
+    // These folders are our own copies, so dropping switched-off ones is safe.
+    for old in std::fs::read_dir(&root)?.flatten() {
+        if !kept.contains(old.file_name().to_string_lossy().as_ref()) {
+            let _ = std::fs::remove_dir_all(old.path());
+        }
     }
-    String::new()
+    Ok(())
+}
+
+/// Each enabled skill with the folder name it gets; equal names are numbered.
+fn skill_folders(skills: &[Skill]) -> Vec<(String, &Skill)> {
+    let mut taken = HashSet::new();
+    skills
+        .iter()
+        .filter(|s| s.enabled)
+        .map(|s| {
+            let base = slugify(&s.name);
+            let mut name = base.clone();
+            let mut n = 1;
+            while !taken.insert(name.clone()) {
+                n += 1;
+                name = format!("{base}-{n}");
+            }
+            (name, s)
+        })
+        .collect()
 }
 
 fn one_line(text: &str, max_chars: usize) -> String {
@@ -464,140 +514,76 @@ fn one_line(text: &str, max_chars: usize) -> String {
     }
 }
 
-const MAX_INLINE_SKILLS: usize = 3;
-const MAX_INLINE_BODY_CHARS: usize = 2_400;
-const MAX_CATALOG_CHARS: usize = 3_600;
+const MAX_INLINE_BODY_CHARS: usize = 12_000;
+/// Shared by all descriptions in the catalog. Names are never dropped.
+const CATALOG_DESCRIPTION_CHARS: usize = 10_000;
 const MAX_INVOKED_SKILL_CHARS: usize = 12_000;
 
-/// Formats skills using progressive disclosure:
-/// - Explicitly invoked skills (`/name` or `@skill:name`) get their full instructions injected.
-/// - If <= 3 short skills are enabled, they are injected inline.
-/// - Otherwise, a compact on-demand catalog index (name + path + 1-line summary) is included so
-///   hundreds of installed skills never blow up token usage or OS command-line limits.
-pub fn format_skills_prompt(
-    skills: &[Skill],
-    invoked_custom: &[DiscoveredSkill],
-    managed_dir: Option<&Path>,
-    explicit_names: &[String],
-) -> String {
-    let mut sections = Vec::new();
-    let mut full_included = HashSet::new();
-
-    // 1. Explicitly invoked skills from the library get full instructions.
-    let mut invoked_blocks = Vec::new();
-    for s in skills {
-        if !explicit_names.iter().any(|n| n.eq_ignore_ascii_case(&s.name)) {
-            continue;
-        }
-        let body = s.instructions.trim();
-        if body.is_empty() {
-            continue;
-        }
-        full_included.insert(s.name.to_ascii_lowercase());
-        let path = resolved_skill_path(s, managed_dir);
-        let mut header = if s.description.trim().is_empty() {
-            format!("### Invoked Skill: {}", s.name)
-        } else {
-            format!("### Invoked Skill: {} — {}", s.name, s.description.trim())
-        };
-        if !path.is_empty() {
-            header.push_str(&format!("\n(File: {path})"));
-        }
-        let clipped: String = body.chars().take(MAX_INVOKED_SKILL_CHARS).collect();
-        invoked_blocks.push(format!("{header}\n{clipped}"));
-    }
-
-    // 2. Explicitly invoked custom skills discovered on disk (not yet in DB) get full instructions.
-    for d in invoked_custom {
-        if full_included.contains(&d.name.to_ascii_lowercase()) {
-            continue;
-        }
-        let body = d.instructions.trim();
-        if body.is_empty() {
-            continue;
-        }
-        full_included.insert(d.name.to_ascii_lowercase());
-        let mut header = if d.description.trim().is_empty() {
-            format!("### Invoked Custom Skill: {}", d.name)
-        } else {
-            format!("### Invoked Custom Skill: {} — {}", d.name, d.description.trim())
-        };
-        if !d.source_path.trim().is_empty() {
-            header.push_str(&format!("\n(File: {})", d.source_path.trim()));
-        }
-        if !d.supporting_files.is_empty() {
-            header.push_str(&format!("\n(Supporting files: {})", d.supporting_files.join(", ")));
-        }
-        let clipped: String = body.chars().take(MAX_INVOKED_SKILL_CHARS).collect();
-        invoked_blocks.push(format!("{header}\n{clipped}"));
-    }
-
-    if !invoked_blocks.is_empty() {
-        sections.push(format!("Invoked skills (follow these instructions):\n\n{}", invoked_blocks.join("\n\n")));
-    }
-
-    // 3. Remaining enabled skills: inline only if small set, else compact on-demand catalog.
-    let remaining: Vec<&Skill> = skills
+/// Full instructions for the skills this message asked for by `/name` or `@skill:name`.
+pub fn format_invoked_skills(skills: &[Skill], invoked_custom: &[DiscoveredSkill], explicit_names: &[String]) -> String {
+    let mut done = HashSet::new();
+    let mut blocks = Vec::new();
+    let library = skills
         .iter()
-        .filter(|s| !full_included.contains(&s.name.to_ascii_lowercase()) && !s.instructions.trim().is_empty())
-        .collect();
-
-    if !remaining.is_empty() {
-        let total_chars: usize = remaining.iter().map(|s| s.instructions.trim().chars().count()).sum();
-        if remaining.len() <= MAX_INLINE_SKILLS && total_chars <= MAX_INLINE_BODY_CHARS {
-            let mut inline_blocks = Vec::new();
-            for s in &remaining {
-                let header = if s.description.trim().is_empty() {
-                    format!("### Skill: {}", s.name)
-                } else {
-                    format!("### Skill: {} — {}", s.name, s.description.trim())
-                };
-                inline_blocks.push(format!("{header}\n{}", s.instructions.trim()));
-            }
-            sections.push(format!("Active skills:\n\n{}", inline_blocks.join("\n\n")));
-        } else {
-            let mut lines = Vec::new();
-            let mut used_chars = 0usize;
-            let mut shown = 0usize;
-            for s in &remaining {
-                let path = resolved_skill_path(s, managed_dir);
-                let summary = if !s.description.trim().is_empty() {
-                    one_line(&s.description, 90)
-                } else {
-                    one_line(&s.instructions, 70)
-                };
-                let line = if path.is_empty() {
-                    format!("- {}: {}", s.name, summary)
-                } else {
-                    format!("- {} ({}): {}", s.name, path, summary)
-                };
-                let len = line.chars().count() + 1;
-                if used_chars + len > MAX_CATALOG_CHARS {
-                    break;
-                }
-                used_chars += len;
-                shown += 1;
-                lines.push(line);
-            }
-            let omitted = remaining.len().saturating_sub(shown);
-            if omitted > 0 {
-                if let Some(dir) = managed_dir {
-                    lines.push(format!(
-                        "- ...and {omitted} more skills available under {} (use /skill-name to load one directly).",
-                        dir.display()
-                    ));
-                } else {
-                    lines.push(format!("- ...and {omitted} more skills enabled (use /skill-name to load one directly)."));
-                }
-            }
-            sections.push(format!(
-                "Available skills (read a skill's SKILL.md file before using it if relevant to the task):\n{}",
-                lines.join("\n")
-            ));
+        .filter(|s| explicit_names.iter().any(|n| n.eq_ignore_ascii_case(&s.name)))
+        .map(|s| (&s.name, &s.description, &s.instructions, &s.source_path));
+    let custom = invoked_custom.iter().map(|d| (&d.name, &d.description, &d.instructions, &d.source_path));
+    for (name, description, instructions, path) in library.chain(custom) {
+        let body = instructions.trim();
+        if body.is_empty() || !done.insert(name.to_ascii_lowercase()) {
+            continue;
         }
+        let mut header = format!("### Invoked Skill: {name}");
+        if !description.trim().is_empty() {
+            header.push_str(&format!(" — {}", description.trim()));
+        }
+        if !path.trim().is_empty() {
+            header.push_str(&format!("\n(File: {})", path.trim()));
+        }
+        let clipped: String = body.chars().take(MAX_INVOKED_SKILL_CHARS).collect();
+        blocks.push(format!("{header}\n{clipped}"));
     }
+    if blocks.is_empty() {
+        return String::new();
+    }
+    format!("Invoked skills (follow these instructions):\n\n{}", blocks.join("\n\n"))
+}
 
-    sections.join("\n\n")
+/// The catalog for an agent that does not load the plugin itself: every skill's
+/// name and purpose, with the file to open when one applies. An agent that cannot
+/// open files (`dir` is `None`) gets small sets inline instead.
+pub fn format_skills_prompt(skills: &[Skill], dir: Option<&Path>) -> String {
+    let folders: Vec<(String, &Skill)> = skill_folders(skills)
+        .into_iter()
+        .filter(|(_, s)| !s.instructions.trim().is_empty())
+        .collect();
+    if folders.is_empty() {
+        return String::new();
+    }
+    let inline_size: usize = folders.iter().map(|(_, s)| s.instructions.trim().chars().count()).sum();
+    if dir.is_none() && inline_size <= MAX_INLINE_BODY_CHARS {
+        let blocks: Vec<String> = folders
+            .iter()
+            .map(|(_, s)| format!("### Skill: {}\n{}", s.name, s.instructions.trim()))
+            .collect();
+        return format!("Active skills:\n\n{}", blocks.join("\n\n"));
+    }
+    let room = (CATALOG_DESCRIPTION_CHARS / folders.len()).clamp(30, 200);
+    let lines: Vec<String> = folders
+        .iter()
+        .map(|(name, s)| {
+            let about = if s.description.trim().is_empty() { &s.instructions } else { &s.description };
+            format!("- {name}: {}", one_line(about, room))
+        })
+        .collect();
+    let how = match dir {
+        Some(dir) => format!(
+            "When a task matches one, or the user names it, first read {}/<name>/SKILL.md and follow it. Do not read the others.",
+            dir.join("skills").to_string_lossy().replace('\\', "/")
+        ),
+        None => "Their instructions are sent when the user writes /<name> in a message.".to_string(),
+    };
+    format!("Available skills ({}). {how}\n{}", lines.len(), lines.join("\n"))
 }
 
 fn target_skill_dir(base: &Path, scope: &str, target: &str) -> Option<PathBuf> {
@@ -746,12 +732,52 @@ mod tests {
             })
             .collect();
 
-        let catalog = format_skills_prompt(&skills, &[], None, &[]);
-        assert!(catalog.contains("Available skills"));
-        assert!(catalog.chars().count() < 4_500, "catalog too large: {}", catalog.chars().count());
+        let dir = Path::new("C:/plugin");
+        let catalog = format_skills_prompt(&skills, Some(dir));
+        // Every skill is listed, with no instructions and one shared folder.
+        assert!((0..128).all(|i| catalog.contains(&format!("- skill-{i}: "))));
+        assert!(!catalog.contains("Long instruction body"));
+        assert!(catalog.chars().count() < 12_000, "catalog too large: {}", catalog.chars().count());
 
-        let with_invoked = format_skills_prompt(&skills, &[], None, &["skill-42".into()]);
-        assert!(with_invoked.contains("### Invoked Skill: skill-42"));
-        assert!(with_invoked.contains("Long instruction body"));
+        let invoked = format_invoked_skills(&skills, &[], &["skill-42".into()]);
+        assert!(invoked.contains("### Invoked Skill: skill-42"));
+        assert!(invoked.contains("Long instruction body"));
+    }
+
+    #[test]
+    fn writes_skills_as_a_plugin_with_their_supporting_files() {
+        let tmp = std::env::temp_dir().join(format!("ciracli-plugin-{}", uuid::Uuid::new_v4()));
+        let source = tmp.join("source");
+        std::fs::create_dir_all(source.join("references")).unwrap();
+        std::fs::write(source.join("SKILL.md"), "---\nname: a\n---\nBody").unwrap();
+        std::fs::write(source.join("references/guide.md"), "Guide").unwrap();
+        let mut skill = Skill {
+            id: "1".into(),
+            name: "My Skill".into(),
+            description: "Does things".into(),
+            instructions: "Body".into(),
+            tags: vec![],
+            category: "general".into(),
+            version: "1.0.0".into(),
+            scope: "global".into(),
+            project_id: None,
+            source_cli: "custom".into(),
+            source_path: source.join("SKILL.md").to_string_lossy().to_string(),
+            enabled: true,
+            targets: vec![],
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let out = tmp.join("plugin");
+        write_skill_plugin(&out, std::slice::from_ref(&skill)).unwrap();
+        assert!(out.join(".claude-plugin/plugin.json").is_file());
+        assert!(out.join("skills/my-skill/references/guide.md").is_file());
+
+        skill.enabled = false;
+        write_skill_plugin(&out, std::slice::from_ref(&skill)).unwrap();
+        assert!(!out.join("skills/my-skill").exists());
+        // Only the copy goes, never the user's own files.
+        assert!(source.join("references/guide.md").is_file());
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 }

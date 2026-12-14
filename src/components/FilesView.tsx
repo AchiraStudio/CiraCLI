@@ -19,6 +19,7 @@ import {
   Search,
 } from "lucide-react";
 import GitBar from "./GitBar";
+import CustomSelect from "./CustomSelect";
 import SearchPanel from "./SearchPanel";
 import ChecksPanel from "./ChecksPanel";
 import { tools } from "../tools-api";
@@ -557,13 +558,12 @@ export default function FilesView() {
                   </div>
                   <div className="field">
                     <label htmlFor="kn-kind">Kind</label>
-                    <select id="kn-kind" value={noteKind} onChange={(e) => setNoteKind(e.target.value)}>
-                      {KNOWLEDGE_KINDS.map((k) => (
-                        <option key={k.id} value={k.id}>
-                          {k.label}
-                        </option>
-                      ))}
-                    </select>
+                    <CustomSelect
+                      id="kn-kind"
+                      value={noteKind}
+                      onChange={setNoteKind}
+                      options={KNOWLEDGE_KINDS.map((k) => ({ value: k.id, label: k.label }))}
+                    />
                   </div>
                 </div>
                 <div className="field">

@@ -120,20 +120,112 @@ pub fn sections(input: &Inputs) -> Vec<Section> {
         let catalog: Vec<Skill> = input
             .skills
             .iter()
-            .filter(|s| {
-                input.invoked_names.iter().any(|n| n.eq_ignore_ascii_case(&s.name))
-                    || !skill_sync::is_native_skill(input.provider, &s.source_path, input.project_root)
-            })
+            .filter(|s| !skill_sync::is_native_skill(input.provider, &s.source_path, input.project_root))
             .cloned()
             .collect();
         out.extend(section(
-            "Skills",
-            skill_sync::format_skills_prompt(&catalog, input.invoked_custom, input.skills_dir, input.invoked_names),
+            "Invoked skills",
+            skill_sync::format_invoked_skills(input.skills, input.invoked_custom, input.invoked_names),
         ));
+        // Claude Code is given these as a plugin and lists them itself. A general
+        // chat sends only what was typed; `/name` still brings a skill in.
+        if input.provider != "claude_code" && input.project_root.is_some() {
+            let dir = if input.provider.starts_with("api:") { None } else { input.skills_dir };
+            out.extend(section("Skills", skill_sync::format_skills_prompt(&catalog, dir)));
+        }
     }
     out
 }
 
+/// Sections that are not worth sending again: the map moves with every edit, and
+/// an invoked skill belongs to the one message that asked for it.
+const ONE_OFF: &[&str] = &["Code map", "Invoked skills"];
+
+/// One line per lasting section, to tell later which of them changed.
+pub fn signature(sections: &[Section]) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    sections
+        .iter()
+        .filter(|s| !ONE_OFF.contains(&s.name.as_str()))
+        .map(|s| {
+            let mut h = DefaultHasher::new();
+            s.text.hash(&mut h);
+            format!("{}\t{:x}\n", s.name, h.finish())
+        })
+        .collect()
+}
+
+/// What a session that already saw `before` still needs: changed sections,
+/// invoked skills, and a note about anything taken away. Usually nothing.
+pub fn update(sections: &[Section], before: &str) -> String {
+    let now = signature(sections);
+    let known: Vec<&str> = before.lines().collect();
+    let changed = sections.iter().filter(|s| {
+        s.name == "Invoked skills"
+            || now.lines().any(|line| line.split('\t').next() == Some(&s.name) && !known.contains(&line))
+    });
+    let mut out: Vec<String> = changed.map(|s| s.text.clone()).collect();
+    for name in known.iter().filter_map(|line| line.split('\t').next()) {
+        if !sections.iter().any(|s| s.name == name) {
+            out.push(format!("{name} no longer applies."));
+        }
+    }
+    out.join("\n\n")
+}
+
 pub fn join(sections: &[Section]) -> String {
     sections.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join("\n\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_general_chat_sends_only_what_was_typed() {
+        let controls = ProjectContext::default();
+        let skill = Skill {
+            id: "1".into(),
+            name: "a".into(),
+            description: "d".into(),
+            instructions: "body".into(),
+            tags: vec![],
+            category: "general".into(),
+            version: "1.0.0".into(),
+            scope: "global".into(),
+            project_id: None,
+            source_cli: "custom".into(),
+            source_path: String::new(),
+            enabled: true,
+            targets: vec![],
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        for provider in ["claude_code", "agy", "codex"] {
+            let sent = sections(&Inputs {
+                provider,
+                role: "",
+                instructions: "",
+                knowledge: &[],
+                controls: &controls,
+                project_root: None,
+                code_map: None,
+                skills: std::slice::from_ref(&skill),
+                invoked_custom: &[],
+                invoked_names: &[],
+                skills_dir: None,
+            });
+            assert!(sent.is_empty(), "{provider} added {}", join(&sent));
+        }
+    }
+
+    #[test]
+    fn a_resumed_session_is_sent_only_what_changed() {
+        let part = |name: &str, text: &str| section(name, text.into()).unwrap();
+        let before = signature(&[part("Project instructions", "tabs"), part("Project notes", "n1")]);
+        let same = [part("Project instructions", "tabs"), part("Project notes", "n1"), part("Code map", "moved")];
+        assert_eq!(update(&same, &before), "");
+        let changed = [part("Project instructions", "spaces")];
+        assert_eq!(update(&changed, &before), "spaces\n\nProject notes no longer applies.");
+    }
 }

@@ -28,6 +28,7 @@
     "active": true,
     "targets": ["msi"],
     "createUpdaterArtifacts": true,
+    "externalBin": ["binaries/cloudflared"],
     "windows": {
       "wix": { "template": "windows/main.wxs" }
     },

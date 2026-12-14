@@ -195,6 +195,6 @@ pub async fn skill_preview(
     }
     Ok(SkillPreview {
         delivery: "Listed in the prompt. The full text is sent when you call it with /name.",
-        text: sync::format_skills_prompt(std::slice::from_ref(&skill), &[], None, &[]),
+        text: sync::format_skills_prompt(std::slice::from_ref(&skill), None),
     })
 }

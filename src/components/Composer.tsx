@@ -1,3 +1,4 @@
+import { isRemote } from "../remote-bridge";
 import { ClipboardEvent, FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -9,6 +10,7 @@ import {
   ChevronDown,
   FileText,
   Link2,
+  ListPlus,
   ListTodo,
   Paperclip,
   Pencil,
@@ -62,7 +64,7 @@ export default function Composer({
   removeAttachment,
   onSubmit,
 }: Props) {
-  const { selectedProjectId, providers, activeProvider, activeModel, chatMode, activeRuns, selectedConversationId, mcpServers, skills, discoveredSkills, centerView, setModelModalOpen, setChatMode, newChat, cancelRun, setCenterView, setRightOpen, trackFile, showError, compactNow, setNewTaskOpen } = usePick("selectedProjectId", "providers", "activeProvider", "activeModel", "chatMode", "activeRuns", "selectedConversationId", "mcpServers", "skills", "discoveredSkills", "centerView", "setModelModalOpen", "setChatMode", "newChat", "cancelRun", "setCenterView", "setRightOpen", "trackFile", "showError", "compactNow", "setNewTaskOpen");
+  const { selectedProjectId, providers, activeProvider, activeModel, chatMode, activeRuns, selectedConversationId, mcpServers, skills, discoveredSkills, centerView, setModelModalOpen, setRemoteModalOpen, setChatMode, newChat, cancelRun, setCenterView, setRightOpen, trackFile, showError, compactNow, setNewTaskOpen } = usePick("selectedProjectId", "providers", "activeProvider", "activeModel", "chatMode", "activeRuns", "selectedConversationId", "mcpServers", "skills", "discoveredSkills", "centerView", "setModelModalOpen", "setRemoteModalOpen", "setChatMode", "newChat", "cancelRun", "setCenterView", "setRightOpen", "trackFile", "showError", "compactNow", "setNewTaskOpen");
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
@@ -84,7 +86,8 @@ export default function Composer({
   const activeSkills = skills.filter((s) => s.enabled && s.targets.includes(activeProvider));
   const runningHere = Boolean(selectedConversationId && activeRuns[selectedConversationId]);
   const otherRunningCount = Object.keys(activeRuns).filter((id) => id !== selectedConversationId).length;
-  const canSend = (draft.trim().length > 0 || attachments.length > 0) && !runningHere;
+  const hasContent = draft.trim().length > 0 || attachments.length > 0;
+  const canSend = hasContent;
 
   const slashMatch = !slashDismissed && /^\/([^\s]*)$/.exec(draft);
   const slashQuery = slashMatch ? slashMatch[1].toLowerCase() : null;
@@ -106,6 +109,8 @@ export default function Composer({
       { id: "ws:edit", cmd: "/edit", desc: "Switch to Accept Edits mode", tag: "Mode", kind: "workspace", run: () => { setDraft(""); setChatMode("chat"); } },
       { id: "ws:auto", cmd: "/auto", desc: "Switch to Autonomous mode", tag: "Mode", kind: "workspace", run: () => { setDraft(""); setChatMode("auto"); } },
       { id: "ws:compact", cmd: "/compact", desc: "Summarize earlier messages to save context", tag: "Workspace", kind: "workspace", run: () => { setDraft(""); void compactNow(); } },
+      ...(isRemote ? [] : [{ id: "ws:rc", cmd: "/rc", desc: "Open Remote Control web link", tag: "Remote", kind: "workspace" as const, run: () => { setDraft(""); setRemoteModalOpen(true); } },
+      { id: "ws:remote", cmd: "/remote-control", desc: "Control CiraCLI from another device via web link", tag: "Remote", kind: "workspace" as const, run: () => { setDraft(""); setRemoteModalOpen(true); } }]),
       { id: "ws:task", cmd: "/task", desc: "Start an agent task (research, implement, review)", tag: "Workspace", kind: "workspace", run: () => { setDraft(""); setNewTaskOpen(true); } },
       { id: "ws:files", cmd: "/files", desc: "Open Files & Git review", tag: "View", kind: "workspace", run: () => { setDraft(""); setCenterView("files"); } },
       { id: "ws:terminal", cmd: "/terminal", desc: "Open interactive terminal", tag: "View", kind: "workspace", run: () => { setDraft(""); setCenterView("terminal"); } },
@@ -153,7 +158,7 @@ export default function Composer({
     return all
       .filter((item) => item.cmd.toLowerCase().includes(slashQuery) || item.desc.toLowerCase().includes(slashQuery))
       .slice(0, 14);
-  }, [slashQuery, compactNow, setNewTaskOpen, skills, discoveredSkills, newChat, setDraft, setModelModalOpen, setChatMode, setCenterView]);
+  }, [slashQuery, compactNow, setNewTaskOpen, skills, discoveredSkills, newChat, setDraft, setModelModalOpen, setRemoteModalOpen, setChatMode, setCenterView]);
 
   const slashOpen = slashQuery !== null && slashItems.length > 0;
 
@@ -472,9 +477,11 @@ export default function Composer({
           placeholder={
             dragging
               ? "Drop files to attach them..."
-              : selectedProjectId
-                ? "Describe a change, or ask about the code"
-                : "Ask anything. No folder is attached."
+              : runningHere
+                ? "Agent is working — type to queue a follow-up..."
+                : selectedProjectId
+                  ? "Describe a change, or ask about the code"
+                  : "Ask anything. No folder is attached."
           }
           onPaste={handlePaste}
           onChange={(e) => {
@@ -560,19 +567,38 @@ export default function Composer({
           </button>
 
           {runningHere ? (
-            <motion.button
-              key="stop"
-              type="button"
-              className="send-btn stop"
-              onClick={() => cancelRun(selectedConversationId ?? undefined)}
-              aria-label="Stop the running agent"
-              title="Stop"
-              initial={{ scale: 0.6 }}
-              animate={{ scale: 1 }}
-              transition={spring}
-            >
-              <Square size={13} fill="currentColor" aria-hidden="true" />
-            </motion.button>
+            <>
+              {hasContent && (
+                <motion.button
+                  key="queue"
+                  type="button"
+                  className="send-btn queue"
+                  onClick={onSubmit}
+                  aria-label="Queue message"
+                  title="Queue message (Enter)"
+                  initial={{ scale: 0.6, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  whileHover={{ scale: 1.08 }}
+                  whileTap={{ scale: 0.9 }}
+                  transition={spring}
+                >
+                  <ListPlus size={16} aria-hidden="true" />
+                </motion.button>
+              )}
+              <motion.button
+                key="stop"
+                type="button"
+                className="send-btn stop"
+                onClick={() => cancelRun(selectedConversationId ?? undefined)}
+                aria-label="Stop the running agent"
+                title="Stop"
+                initial={{ scale: 0.6 }}
+                animate={{ scale: 1 }}
+                transition={spring}
+              >
+                <Square size={13} fill="currentColor" aria-hidden="true" />
+              </motion.button>
+            </>
           ) : (
             <motion.button
               key="send"

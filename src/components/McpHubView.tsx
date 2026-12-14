@@ -18,6 +18,7 @@ import {
 import { api, errorMessage, McpServer, McpSyncPreviewItem } from "../api";
 import { usePick } from "../store";
 import { listItem, rise } from "../ui/motion";
+import CustomSelect from "./CustomSelect";
 
 /** Connection status, the server's tools with per-tool switches, and its log. */
 function McpHealth({ server }: { server: McpServer }) {
@@ -265,30 +266,28 @@ export default function McpHubView() {
               </div>
               <div className="field">
                 <label htmlFor="mcp-transport">Transport</label>
-                <select
+                <CustomSelect
                   id="mcp-transport"
                   value={transport}
-                  onChange={(e) => setTransport(e.target.value as "stdio" | "http" | "sse")}
-                >
-                  <option value="stdio">stdio (local process)</option>
-                  <option value="http">http (remote network)</option>
-                  <option value="sse">sse (remote network)</option>
-                </select>
+                  onChange={(v) => setTransport(v as "stdio" | "http" | "sse")}
+                  options={[
+                    { value: "stdio", label: "stdio (local process)" },
+                    { value: "http", label: "http (remote network)" },
+                    { value: "sse", label: "sse (remote network)" },
+                  ]}
+                />
               </div>
               <div className="field">
                 <label htmlFor="mcp-source">Source</label>
-                <select
+                <CustomSelect
                   id="mcp-source"
                   value={sourceCli}
-                  onChange={(e) => setSourceCli(e.target.value)}
-                >
-                  <option value="ciracli">Unified (CiraCLI)</option>
-                  {clis.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setSourceCli}
+                  options={[
+                    { value: "ciracli", label: "Unified (CiraCLI)" },
+                    ...clis.map((c) => ({ value: c.id, label: c.label })),
+                  ]}
+                />
               </div>
             </div>
 

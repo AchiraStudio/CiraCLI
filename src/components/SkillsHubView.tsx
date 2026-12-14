@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { api, errorMessage, Skill, SkillSyncPreviewItem } from "../api";
 import SkillTools from "./SkillTools";
+import CustomSelect from "./CustomSelect";
 import { usePick } from "../store";
 import { listItem, rise } from "../ui/motion";
 
@@ -288,10 +289,14 @@ export default function SkillsHubView() {
               </div>
               <div className="field">
                 <label>Scope</label>
-                <select value={scope} onChange={(e) => setScope(e.target.value as "global" | "project")}>
-                  <option value="global">Global (all projects)</option>
-                  {selectedProjectId && <option value="project">Current project only</option>}
-                </select>
+                <CustomSelect
+                  value={scope}
+                  onChange={(v) => setScope(v as "global" | "project")}
+                  options={[
+                    { value: "global", label: "Global (all projects)" },
+                    ...(selectedProjectId ? [{ value: "project", label: "Current project only" }] : []),
+                  ]}
+                />
               </div>
             </div>
             <div className="form-grid two">

@@ -234,7 +234,13 @@ pub fn get_detail(conn: &Connection, id: &str) -> AppResult<ConversationDetail> 
 }
 
 pub fn update(conn: &Connection, id: &str, patch: ConversationPatch) -> AppResult<Conversation> {
-    get(conn, id)?;
+    let before = get(conn, id)?;
+    // Another agent or model cannot continue the session, nor has its window.
+    if patch.provider.as_ref().is_some_and(|p| *p != before.provider) {
+        clear_session(conn, id)?;
+    } else if patch.model.as_ref().is_some_and(|m| *m != before.model) {
+        conn.execute("UPDATE conversations SET context_window = 0 WHERE id = ?1", [id])?;
+    }
     if let Some(title) = patch.title {
         let t = title.trim();
         if t.is_empty() {
@@ -268,7 +274,40 @@ pub fn set_summary(conn: &Connection, id: &str, summary: &str, upto: &str) -> Ap
         "UPDATE conversations SET summary = ?2, summary_upto = ?3 WHERE id = ?1",
         params![id, summary, upto],
     )?;
+    clear_session(conn, id)
+}
+
+#[derive(Debug, Default)]
+pub struct Session {
+    pub id: String,
+    pub provider: String,
+    pub upto: String,
+    pub sig: String,
+    pub context_tokens: i64,
+}
+
+pub fn session(conn: &Connection, id: &str) -> Session {
+    conn.query_row(
+        "SELECT session_id, session_provider, session_upto, session_sig, context_tokens FROM conversations WHERE id = ?1",
+        [id],
+        |r| Ok(Session { id: r.get(0)?, provider: r.get(1)?, upto: r.get(2)?, sig: r.get(3)?, context_tokens: r.get(4)? }),
+    )
+    .unwrap_or_default()
+}
+
+pub fn set_session(conn: &Connection, id: &str, s: &Session, context_window: i64) -> AppResult<()> {
+    conn.execute(
+        "UPDATE conversations SET session_id = ?2, session_provider = ?3, session_upto = ?4, session_sig = ?5,
+         context_tokens = ?6, context_window = ?7 WHERE id = ?1",
+        params![id, s.id, s.provider, s.upto, s.sig, s.context_tokens, context_window],
+    )?;
     Ok(())
+}
+
+/// Forgets the CLI session once it no longer matches the chat, so the next
+/// message starts fresh and the measured size is dropped with it.
+pub fn clear_session(conn: &Connection, id: &str) -> AppResult<()> {
+    set_session(conn, id, &Session::default(), 0)
 }
 
 /// A summary that covers a message being removed would keep what the user deleted.
@@ -346,6 +385,41 @@ pub fn set_parts(conn: &Connection, message_id: &str, parts: &[Part]) -> AppResu
     Ok(())
 }
 
+/// A short name from the first message. Made here, so naming costs no tokens.
+pub fn title_from(message: &str) -> String {
+    const OPENERS: &[&str] = &[
+        "hey", "hi", "hello", "alright", "okay", "ok", "so", "and", "also", "now", "well", "please", "pls",
+        "can you", "could you", "would you", "i want you to", "i need you to", "i want to", "i need to",
+        "help me", "let's", "lets",
+    ];
+    let line = message.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("```")).unwrap_or_default();
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut text = line.trim_start_matches(['#', '>', '-', '*', ' ']);
+    while let Some(rest) = OPENERS.iter().find_map(|opener| {
+        let head = text.get(..opener.len())?;
+        let rest = &text[opener.len()..];
+        (head.eq_ignore_ascii_case(opener) && rest.starts_with([' ', ',', '!', '.', ':']))
+            .then(|| rest.trim_start_matches([' ', ',', '!', '.', ':']))
+    }) {
+        text = rest;
+    }
+    // Only a greeting: better that than nothing.
+    if text.chars().count() < 3 {
+        text = &line;
+    }
+    let sentence = [". ", "? ", "! "].iter().filter_map(|end| text.find(end)).filter(|at| *at >= 8).min();
+    let text = text[..sentence.unwrap_or(text.len())].trim_end_matches(['.', '?', '!', ',', ':', ';']);
+    let mut title: String = text.chars().take(48).collect();
+    if title.len() < text.len() {
+        if let Some(space) = title.rfind(' ').filter(|at| *at > 20) {
+            title.truncate(space);
+        }
+        title.push('…');
+    }
+    let mut chars = title.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
 pub fn add_message(
     conn: &Connection,
     conversation_id: &str,
@@ -365,7 +439,7 @@ pub fn add_message(
         params![id, conversation_id, role, content, provider, model, input_tokens, output_tokens, cost_usd],
     )?;
     if role == "user" && conv.title == "New chat" {
-        let auto_title: String = content.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(52).collect();
+        let auto_title = title_from(content);
         if !auto_title.is_empty() {
             conn.execute(
                 "UPDATE conversations SET title = ?2 WHERE id = ?1",
@@ -461,6 +535,12 @@ pub fn delete_message(conn: &Connection, message_id: &str) -> AppResult<Vec<Atta
         .and_then(|j| serde_json::from_str::<Vec<Attachment>>(&j).ok())
         .unwrap_or_default();
     drop_summary_covering(conn, message_id)?;
+    let chat: Option<String> = conn
+        .query_row("SELECT conversation_id FROM messages WHERE id = ?1", [message_id], |r| r.get(0))
+        .optional()?;
+    if let Some(chat) = chat {
+        clear_session(conn, &chat)?;
+    }
     conn.execute("DELETE FROM messages WHERE id = ?1", [message_id])?;
     Ok(atts)
 }
@@ -477,6 +557,7 @@ pub fn truncate_from(conn: &Connection, conversation_id: &str, message_id: &str)
     let Some(rid) = target_rowid else {
         return Ok(Vec::new());
     };
+    clear_session(conn, conversation_id)?;
     let mut s = conn.prepare(
         "SELECT attachments FROM messages WHERE conversation_id = ?1 AND rowid >= ?2",
     )?;
@@ -570,34 +651,34 @@ pub fn workspace_stats(conn: &Connection, project_id: Option<&str>, conversation
         )?,
         None => (0, 0),
     };
-    let (active_skills_count, skills_chars): (i64, i64) = conn.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(LENGTH(instructions) + LENGTH(description)), 0)
-         FROM skills WHERE enabled = 1 AND (scope = 'global' OR (?1 IS NOT NULL AND project_id = ?1))",
+    let active_skills_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM skills WHERE enabled = 1 AND (scope = 'global' OR (?1 IS NOT NULL AND project_id = ?1))",
         [project_id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| r.get(0),
     )?;
 
     let system_tokens = 1400 + (instructions_chars / 4);
     let knowledge_tokens = knowledge_chars / 4;
-    // Matches progressive disclosure in skills/sync.rs: small sets inline, large sets use a compact index.
-    let skills_indexed = active_skills_count > 3 || skills_chars > 2400;
-    let skills_tokens = if active_skills_count == 0 {
-        0
-    } else if !skills_indexed {
-        skills_chars / 4
-    } else {
-        (active_skills_count.min(40) * 28).min(950)
-    };
-    let mcp_tokens = active_mcp_count * 680;
+    // Only names and descriptions are loaded up front; bodies and MCP tool
+    // schemas are read when an agent uses them.
+    let skills_tokens = (active_skills_count * 30).min(3_000);
+    let mcp_tokens = active_mcp_count * 80;
+
+    let measured = conversation_id.map(|cid| session(conn, cid).context_tokens).unwrap_or(0);
 
     let (limit_tokens, history_tokens, files_tokens, conv_msg_count, reported_input_tokens): (i64, i64, i64, i64, i64) =
         match conversation_id {
             Some(cid) => {
+                // The window the CLI reported, else the model's listed one.
                 let limit: i64 = conn
-                    .query_row("SELECT context_limit FROM conversations WHERE id = ?1", [cid], |r| r.get(0))
+                    .query_row(
+                        "SELECT CASE WHEN context_window > 0 THEN context_window ELSE context_limit END
+                         FROM conversations WHERE id = ?1",
+                        [cid],
+                        |r| r.get(0),
+                    )
                     .optional()?
-                    .unwrap_or(1_000_000)
-                    .max(1_000_000);
+                    .unwrap_or(200_000);
                 let (m_count, hist_chars): (i64, i64) = conn.query_row(
                     "SELECT COUNT(*), COALESCE(SUM(LENGTH(m.content)), 0) + LENGTH(c.summary)
                      FROM conversations c
@@ -624,71 +705,86 @@ pub fn workspace_stats(conn: &Connection, project_id: Option<&str>, conversation
                     .unwrap_or(0);
                 (limit, (hist_chars / 4).max(0), (f_bytes / 4).max(0), m_count, last_reported)
             }
-            None => (1_000_000, 0, 0, 0, 0),
+            None => (200_000, 0, 0, 0, 0),
         };
 
-    let estimated_total =
-        (system_tokens + knowledge_tokens + skills_tokens + mcp_tokens + history_tokens + files_tokens)
-            .min(limit_tokens);
-    // What a CLI reports sums every step of its tool loop, so it is not the size
-    // of the context. It is shown next to the estimate, never instead of it.
-    let is_estimated = true;
-    let used_tokens = estimated_total;
-
+    let is_estimated = measured == 0;
     let mut sources = Vec::new();
-    sources.push(ContextSourceItem {
-        label: "System & instructions".into(),
-        kind: "sys".into(),
-        tokens: system_tokens,
-        detail: if instructions_chars > 0 {
-            format!("Base prompt + {} chars project instructions", instructions_chars)
+    // Measured: the CLI's own count of what its last request held.
+    let (used_tokens, system_tokens, knowledge_tokens, skills_tokens, history_tokens, mcp_tokens, files_tokens) =
+        if is_estimated {
+            let total = system_tokens + knowledge_tokens + skills_tokens + mcp_tokens + history_tokens + files_tokens;
+            (total.min(limit_tokens), system_tokens, knowledge_tokens, skills_tokens, history_tokens, mcp_tokens, files_tokens)
         } else {
-            "Base CLI system prompt (est.)".into()
-        },
-    });
-    if knowledge_tokens > 0 {
+            let history = history_tokens.min(measured);
+            (measured, measured - history, 0, 0, history, 0, 0)
+        };
+    if !is_estimated {
         sources.push(ContextSourceItem {
-            label: "Project intelligence".into(),
+            label: "System, tools & tool results".into(),
             kind: "sys".into(),
-            tokens: knowledge_tokens,
-            detail: format!("{knowledge_count} pinned note{}", if knowledge_count == 1 { "" } else { "s" }),
+            tokens: system_tokens,
+            detail: "System prompt, tool and skill definitions, files read and command output".into(),
         });
-    }
-    if skills_tokens > 0 {
+        if history_tokens > 0 {
+            sources.push(ContextSourceItem {
+                label: "Conversation".into(),
+                kind: "hist".into(),
+                tokens: history_tokens,
+                detail: format!("{conv_msg_count} message{}", if conv_msg_count == 1 { "" } else { "s" }),
+            });
+        }
+    } else {
         sources.push(ContextSourceItem {
-            label: "Active skills".into(),
-            kind: "mcp".into(),
-            tokens: skills_tokens,
-            detail: if skills_indexed {
-                format!("{active_skills_count} enabled skills (compact on-demand index)")
+            label: "System & instructions".into(),
+            kind: "sys".into(),
+            tokens: system_tokens,
+            detail: if instructions_chars > 0 {
+                format!("Base prompt + {} chars project instructions", instructions_chars)
             } else {
-                format!("{active_skills_count} enabled skill{}", if active_skills_count == 1 { "" } else { "s" })
+                "Base CLI system prompt (est.)".into()
             },
         });
+        if knowledge_tokens > 0 {
+            sources.push(ContextSourceItem {
+                label: "Project intelligence".into(),
+                kind: "sys".into(),
+                tokens: knowledge_tokens,
+                detail: format!("{knowledge_count} pinned note{}", if knowledge_count == 1 { "" } else { "s" }),
+            });
     }
-    if mcp_tokens > 0 {
-        sources.push(ContextSourceItem {
-            label: "MCP schemas".into(),
-            kind: "mcp".into(),
-            tokens: mcp_tokens,
-            detail: format!("{active_mcp_count} active server{} (~680 tok each est.)", if active_mcp_count == 1 { "" } else { "s" }),
-        });
+        if skills_tokens > 0 {
+            sources.push(ContextSourceItem {
+                label: "Active skills".into(),
+                kind: "mcp".into(),
+                tokens: skills_tokens,
+                detail: format!("{active_skills_count} enabled, listed by name; read when used"),
+            });
     }
-    if history_tokens > 0 {
-        sources.push(ContextSourceItem {
-            label: "Conversation".into(),
-            kind: "hist".into(),
-            tokens: history_tokens,
-            detail: format!("{conv_msg_count} message{}", if conv_msg_count == 1 { "" } else { "s" }),
-        });
+        if mcp_tokens > 0 {
+            sources.push(ContextSourceItem {
+                label: "MCP schemas".into(),
+                kind: "mcp".into(),
+                tokens: mcp_tokens,
+                detail: format!("{active_mcp_count} active server{}, tools loaded when used", if active_mcp_count == 1 { "" } else { "s" }),
+            });
     }
-    if files_tokens > 0 {
-        sources.push(ContextSourceItem {
-            label: "Tracked files".into(),
-            kind: "files".into(),
-            tokens: files_tokens,
-            detail: format!("{tracked_files_count} file{}", if tracked_files_count == 1 { "" } else { "s" }),
-        });
+        if history_tokens > 0 {
+            sources.push(ContextSourceItem {
+                label: "Conversation".into(),
+                kind: "hist".into(),
+                tokens: history_tokens,
+                detail: format!("{conv_msg_count} message{}", if conv_msg_count == 1 { "" } else { "s" }),
+            });
+    }
+        if files_tokens > 0 {
+            sources.push(ContextSourceItem {
+                label: "Tracked files".into(),
+                kind: "files".into(),
+                tokens: files_tokens,
+                detail: format!("{tracked_files_count} file{}", if tracked_files_count == 1 { "" } else { "s" }),
+            });
+    }
     }
 
     let mut prov_stmt = conn.prepare(
@@ -760,6 +856,15 @@ mod tests {
         assert_eq!(stats.total_messages, 2);
         assert_eq!(stats.tracked_files_count, 1);
         assert!(stats.context.used_tokens > 0);
+    }
+
+    #[test]
+    fn names_a_chat_from_its_first_message() {
+        assert_eq!(title_from("Alright, can you fix the login page? It breaks on submit."), "Fix the login page");
+        assert_eq!(title_from("hi"), "Hi");
+        assert_eq!(title_from("Highlight main.rs errors"), "Highlight main.rs errors");
+        let long = title_from("refactor the whole settings screen so that every option is grouped by topic");
+        assert_eq!(long, "Refactor the whole settings screen so that…");
     }
 
     #[test]

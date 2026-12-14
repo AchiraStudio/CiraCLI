@@ -6,6 +6,7 @@ import { errorMessage, Skill } from "../api";
 import { providerLabel } from "../labels";
 import { usePick } from "../store";
 import { tools } from "../tools-api";
+import CustomSelect from "./CustomSelect";
 
 export default function SkillTools({ skill }: { skill: Skill }) {
   const { providers, selectedProjectId, showError } = usePick("providers", "selectedProjectId", "showError");
@@ -38,16 +39,18 @@ export default function SkillTools({ skill }: { skill: Skill }) {
     <div className="skill-tools">
       <div className="settings-actions">
         <span className="tiny-tag">version {skill.version}</span>
-        <select value={provider} onChange={(e) => void show(e.target.value)} aria-label="Preview for agent">
-          <option value="">Preview for an agent...</option>
-          {providers
-            .filter((p) => p.installed)
-            .map((p) => (
-              <option key={p.id} value={p.id}>
-                {providerLabel(p.id)}
-              </option>
-            ))}
-        </select>
+        <CustomSelect
+          compact
+          value={provider}
+          onChange={(v) => void show(v)}
+          aria-label="Preview for agent"
+          options={[
+            { value: "", label: "Preview for an agent..." },
+            ...providers
+              .filter((p) => p.installed)
+              .map((p) => ({ value: p.id, label: providerLabel(p.id) })),
+          ]}
+        />
         <button type="button" className="chip-btn" onClick={() => void exportSkill()}>
           <Download size={12} aria-hidden="true" />
           Export

@@ -6,6 +6,7 @@ import { accept, approve, onBoardChange, plan, reject, requestChanges, reviewByA
 import { usePick } from "../store";
 import { BoardTask, BoardTaskInput, TaskState, tools } from "../tools-api";
 import Modal from "./Modal";
+import CustomSelect from "./CustomSelect";
 
 const COLUMNS: { title: string; states: TaskState[] }[] = [
   { title: "Proposed", states: ["draft"] },
@@ -77,19 +78,27 @@ function TaskForm({
         <div className="form-grid">
           <label className="field">
             <span>Role</span>
-            <select value={form.role} onChange={(e) => set({ role: e.target.value })}>
-              <option value="implement">Implement</option>
-              <option value="research">Research</option>
-              <option value="review">Review</option>
-            </select>
+            <CustomSelect
+              value={form.role}
+              onChange={(role) => set({ role })}
+              options={[
+                { value: "implement", label: "Implement" },
+                { value: "research", label: "Research" },
+                { value: "review", label: "Review" },
+              ]}
+            />
           </label>
           <label className="field">
             <span>Priority</span>
-            <select value={form.priority} onChange={(e) => set({ priority: Number(e.target.value) })}>
-              <option value={1}>High</option>
-              <option value={2}>Normal</option>
-              <option value={3}>Low</option>
-            </select>
+            <CustomSelect
+              value={String(form.priority)}
+              onChange={(v) => set({ priority: Number(v) })}
+              options={[
+                { value: "1", label: "High" },
+                { value: "2", label: "Normal" },
+                { value: "3", label: "Low" },
+              ]}
+            />
           </label>
         </div>
         {others.length > 0 && (

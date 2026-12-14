@@ -14,7 +14,6 @@ use crate::attachments::service::Attachment;
 use crate::conversations::compact;
 use crate::conversations::service as conv_service;
 use crate::conversations::service::ChatMessage;
-use crate::conversations::tasks;
 use crate::database::Db;
 use crate::graph::commands as graph;
 use crate::mcp::secrets as mcp_secrets;
@@ -52,6 +51,17 @@ impl ActiveRuns {
         }
         runs.len()
     }
+
+    pub fn cancel_one(&self, conversation_id: &str) -> bool {
+        let handle = self.runs.lock().unwrap().get(conversation_id).cloned();
+        let Some(h) = handle else { return false };
+        h.cancelled.store(true, Ordering::SeqCst);
+        if let Some(pid) = *h.pid.lock().unwrap() {
+            kill_pid_tree(pid);
+        }
+        true
+    }
+
 }
 
 /// Takes the run off the active list however the request ends.
@@ -202,13 +212,7 @@ pub async fn agent_run_list(
 
 #[tauri::command]
 pub async fn agent_run_cancel(runs: State<'_, ActiveRuns>, conversation_id: String) -> AppResult<bool> {
-    let handle = runs.runs.lock().unwrap().get(&conversation_id).cloned();
-    let Some(h) = handle else { return Ok(false) };
-    h.cancelled.store(true, Ordering::SeqCst);
-    if let Some(pid) = *h.pid.lock().unwrap() {
-        kill_pid_tree(pid);
-    }
-    Ok(true)
+    Ok(runs.cancel_one(&conversation_id))
 }
 
 pub(crate) fn kill_pid_tree(pid: u32) {
@@ -253,6 +257,38 @@ fn agy_brain_dir(conversation_id: &str) -> Option<PathBuf> {
         .map(PathBuf::from)?;
     let dir = home.join(".gemini").join("antigravity-cli").join("brain").join(conversation_id);
     dir.is_dir().then_some(dir)
+}
+
+/// What the CLI said about its session and how full it is.
+#[derive(Default)]
+struct Measured {
+    session_id: String,
+    context_tokens: i64,
+    context_window: i64,
+}
+
+/// Whether a CLI can still continue a session; its files may have been cleared.
+fn session_exists(provider: &str, id: &str) -> bool {
+    match provider {
+        "agy" => agy_brain_dir(id).is_some(),
+        "claude_code" => {
+            let root = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| {
+                let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+                Some(PathBuf::from(home).join(".claude"))
+            });
+            let file = format!("{id}.jsonl");
+            root.and_then(|r| std::fs::read_dir(r.join("projects")).ok())
+                .is_some_and(|dirs| dirs.flatten().any(|d| d.path().join(&file).is_file()))
+        }
+        _ => false,
+    }
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct AgentContextEvent<'a> {
+    conversation_id: &'a str,
+    tokens: i64,
 }
 
 struct RunOutcome {
@@ -326,6 +362,8 @@ impl CompactJob {
                         env: &[],
                         mcp_cfg_path: Path::new(""),
                         cwd: &self.dir,
+                        resume: "",
+                        plugin_dir: None,
                         custom_args: &self.custom_args,
                     },
                     |pid| {
@@ -396,6 +434,33 @@ pub async fn agent_send_prompt(
     app: AppHandle,
     db: State<'_, Db>,
     runs: State<'_, ActiveRuns>,
+    conversation_id: String,
+    prompt: String,
+    provider: String,
+    model: String,
+    execution_mode: Option<String>,
+    attachments_list: Option<Vec<Attachment>>,
+    compact_at: Option<i64>,
+) -> AppResult<PromptTurnResult> {
+    execute_prompt(
+        app,
+        &db,
+        &runs,
+        conversation_id,
+        prompt,
+        provider,
+        model,
+        execution_mode,
+        attachments_list,
+        compact_at,
+    )
+    .await
+}
+
+pub async fn execute_prompt(
+    app: AppHandle,
+    db: &Db,
+    runs: &ActiveRuns,
     conversation_id: String,
     prompt: String,
     provider: String,
@@ -518,7 +583,25 @@ pub async fn agent_send_prompt(
         secret_env = mcp_secrets::env_pairs(&servers);
         (skills, dirs, allowed_mcp, rules, app_settings, controls)
     };
-    let managed_skills_dir = skill_sync::write_managed_skills(&app_dir, &active_skills).ok();
+    // One folder per agent and project: they are sent different sets.
+    let skills_dir = app_dir
+        .join("skill_plugins")
+        .join(provider.replace(|c: char| !c.is_ascii_alphanumeric(), "-"))
+        .join(project_id.as_deref().unwrap_or("general"));
+    let own_skills: Vec<_> = active_skills
+        .iter()
+        .filter(|_| controls.layers.skills)
+        .filter(|s| !skill_sync::is_native_skill(&provider, &s.source_path, project_root.as_deref()))
+        .cloned()
+        .collect();
+    let managed_skills_dir = {
+        let (dir, skills) = (skills_dir, own_skills.clone());
+        tauri::async_runtime::spawn_blocking(move || skill_sync::write_skill_plugin(&dir, &skills).map(|_| dir))
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?
+            .map_err(|e| tracing::warn!("could not write skills: {e}"))
+            .ok()
+    };
     let invoked_names = skill_sync::extract_invoked_skill_names(&clean);
     let invoked_custom = if invoked_names.is_empty() {
         Vec::new()
@@ -544,7 +627,7 @@ pub async fn agent_send_prompt(
             graph_dir = Some(dir);
             map
         });
-    let combined_instructions = context::join(&context::sections(&context::Inputs {
+    let context_sections = context::sections(&context::Inputs {
         provider: &provider,
         role: &role,
         instructions: &instructions,
@@ -556,7 +639,12 @@ pub async fn agent_send_prompt(
         invoked_custom: &invoked_custom,
         invoked_names: &invoked_names,
         skills_dir: managed_skills_dir.as_deref(),
-    }));
+    });
+    let instructions_sig = context::signature(&context_sections);
+    let combined_instructions = context::join(&context_sections);
+
+    let measured = Arc::new(Mutex::new(Measured::default()));
+    let last_before = history.last().map(|m| m.id.clone()).unwrap_or_default();
 
     let providers = tauri::async_runtime::spawn_blocking(discovery::cached_or_detect)
         .await
@@ -590,7 +678,7 @@ pub async fn agent_send_prompt(
         None
     };
 
-    let entry = RunEntry { runs: runs.inner(), id: conversation_id.clone() };
+    let entry = RunEntry { runs, id: conversation_id.clone() };
     // Only one run that may change files works in a folder at a time.
     let writes = mode != "plan" && endpoint.is_none() && project_root.is_some();
     let folder = project_root.as_deref().filter(|_| writes).map(slots::folder_key);
@@ -667,7 +755,10 @@ pub async fn agent_send_prompt(
             let limit = compact::threshold(compact_at, &model);
             let fixed_tokens = conv_service::estimate_tokens(&combined_instructions)
                 + conv_service::estimate_tokens(&prompt_body);
-            if compact::is_due(fixed_tokens + compact::tokens_of(&summary, compact::live(&history, &summary_upto)), limit)
+            let measured_due =
+                compact::is_due(conv_service::session(&db.0.lock().unwrap(), &conversation_id).context_tokens, limit);
+            if measured_due
+                || compact::is_due(fixed_tokens + compact::tokens_of(&summary, compact::live(&history, &summary_upto)), limit)
             {
                 let mut compacting = Step {
                     id: "compact".into(),
@@ -689,7 +780,7 @@ pub async fn agent_send_prompt(
                     attachments_root: attachments_root.clone(),
                 };
                 if let Some((next, upto)) =
-                    job.run(&history, &summary, &summary_upto, limit, compact::default_keep(), Some(run_handle.clone())).await?
+                    job.run(&history, &summary, &summary_upto, if measured_due { 0 } else { limit }, compact::default_keep(), Some(run_handle.clone())).await?
                 {
                     conv_service::set_summary(&db.0.lock().unwrap(), &conversation_id, &next, &upto)?;
                     (summary, summary_upto) = (next, upto);
@@ -708,16 +799,42 @@ pub async fn agent_send_prompt(
             } else {
                 1_600_000
             };
-            let mut prompt_with_ctx = conv_service::compose_prompt(
-                &combined_instructions,
-                &summary,
-                compact::live(&history, &summary_upto),
-                &prompt_body,
-                budget,
-            );
+            // A full session is dropped, which also drops its old tool results.
+            if measured_due {
+                conv_service::clear_session(&db.0.lock().unwrap(), &conversation_id)?;
+            }
+            // Continuing the CLI's own session keeps what it read and ran in
+            // context, so only the new message has to be sent.
+            let session = conv_service::session(&db.0.lock().unwrap(), &conversation_id);
+            let resume = if session.provider == provider
+                && !session.id.is_empty()
+                && session.upto == last_before
+                && session_exists(&provider, &session.id)
+            {
+                session.id
+            } else {
+                String::new()
+            };
+            let mut prompt_with_ctx = if resume.is_empty() {
+                conv_service::compose_prompt(
+                    &combined_instructions,
+                    &summary,
+                    compact::live(&history, &summary_upto),
+                    &prompt_body,
+                    budget,
+                )
+            } else {
+                // The session has the context already: send the message, plus
+                // only what changed since.
+                match context::update(&context_sections, &session.sig) {
+                    extra if extra.is_empty() => prompt_body.clone(),
+                    extra => format!("{extra}\n\nUser request:\n{prompt_body}"),
+                }
+            };
 
             let mut extra_add_dirs: Vec<PathBuf> = Vec::new();
             extra_add_dirs.extend(managed_skills_dir.clone());
+            let plugin_dir = managed_skills_dir.clone().filter(|_| !own_skills.is_empty());
             extra_add_dirs.extend(graph_dir);
 
             // If a CLI takes the prompt via argv and it still exceeds safe OS arg limits,
@@ -766,6 +883,7 @@ pub async fn agent_send_prompt(
             let att_root = attachments_root.clone();
             let turn_attachments = user_attachments.clone();
             let run_id = run_record.id.clone();
+            let report = measured.clone();
 
             tauri::async_runtime::spawn_blocking(move || {
                 let started_at = SystemTime::now();
@@ -786,6 +904,8 @@ pub async fn agent_send_prompt(
                     env: &env_values,
                     mcp_cfg_path: &mcp_cfg_path,
                     cwd: &cwd,
+                    resume: &resume,
+                    plugin_dir: plugin_dir.as_deref(),
                     custom_args: &custom_args,
                 });
 
@@ -907,6 +1027,12 @@ pub async fn agent_send_prompt(
                                         },
                                     );
                                 }
+                                StreamEvent::Context(tokens) => {
+                                    let _ = app_clone.emit(
+                                        "agent:context",
+                                        AgentContextEvent { conversation_id: &conv_id, tokens },
+                                    );
+                                }
                                 StreamEvent::Step(step) => {
                                     if step.kind != "thinking" {
                                         saw_tool = true;
@@ -1020,6 +1146,11 @@ pub async fn agent_send_prompt(
                 std::thread::sleep(Duration::from_millis(150));
                 let err_buf = err_buf.lock().map(|b| b.clone()).unwrap_or_default();
                 let cancelled = rh.cancelled.load(Ordering::SeqCst);
+                *report.lock().unwrap() = Measured {
+                    session_id: state.session_id.clone().unwrap_or_default(),
+                    context_tokens: state.context_tokens,
+                    context_window: state.context_window,
+                };
 
                 let after = if is_git { git_changed_set(&cwd) } else { BTreeSet::new() };
                 let diff_files: Vec<String> = after.difference(&before).cloned().collect();
@@ -1172,6 +1303,7 @@ pub async fn agent_send_prompt(
                 run_handle.clone(),
             );
             let run_id = run_record.id.clone();
+            let report = measured.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let began = Instant::now();
                 let mut saved_at = Instant::now();
@@ -1188,6 +1320,9 @@ pub async fn agent_send_prompt(
                         handle.cancelled.store(true, Ordering::SeqCst);
                     }
                 });
+                if reply.input_tokens > 0 {
+                    report.lock().unwrap().context_tokens = reply.input_tokens + reply.output_tokens;
+                }
                 let timed_out = handle.timed_out.load(Ordering::SeqCst);
                 let was_cancelled = handle.cancelled.load(Ordering::SeqCst) && !timed_out;
                 let text = match (&reply.error, was_cancelled) {
@@ -1291,6 +1426,21 @@ pub async fn agent_send_prompt(
             outcome.out_tok,
             outcome.cost_usd,
         )?;
+        {
+            let m = measured.lock().unwrap();
+            if run_status == "failed" {
+                conv_service::clear_session(&conn, &conversation_id)?;
+            } else {
+                let session = conv_service::Session {
+                    id: m.session_id.clone(),
+                    provider: provider.clone(),
+                    upto: msg.id.clone(),
+                    sig: instructions_sig.clone(),
+                    context_tokens: m.context_tokens,
+                };
+                conv_service::set_session(&conn, &conversation_id, &session, m.context_window)?;
+            }
+        }
         if !outcome.attachments.is_empty() {
             conv_service::set_attachments(&conn, &msg.id, &outcome.attachments)?;
         }

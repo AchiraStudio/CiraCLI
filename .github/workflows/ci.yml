@@ -11,6 +11,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: src-tauri }
       - run: npm ci
+      - name: Download cloudflared sidecar
+        run: |
+          New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile "src-tauri/binaries/cloudflared-x86_64-pc-windows-msvc.exe"
       - run: npx tsc --noEmit
       - run: cargo test --manifest-path src-tauri/Cargo.toml
       - run: npm run tauri build -- --no-bundle

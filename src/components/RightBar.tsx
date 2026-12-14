@@ -98,7 +98,8 @@ export default function RightBar() {
   const project = projects.find((p) => p.id === selectedProjectId);
   const ctx = stats?.context;
   const used = ctx?.usedTokens ?? 0;
-  const limit = Math.max(ctx?.limitTokens ?? 0, 1_000_000);
+  const limit = ctx?.limitTokens || 200_000;
+  const percent = Math.min(100, Math.round((used / limit) * 100));
   const reported = ctx?.reportedInputTokens ?? 0;
   const liveQuota = quotaUsage.filter((q) => q.provider === activeProvider);
   const tightest = liveQuota.length > 0 ? Math.min(...liveQuota.map((q) => q.remainingPct)) : null;
@@ -120,9 +121,9 @@ export default function RightBar() {
   return (
     <aside className="right-bar" aria-label="Workspace inspector">
       <div className="right-scroll">
-        <Module id="context" title="Context" summary={`${fmtTokens(used)} / ${fmtTokens(limit)}`}>
+        <Module id="context" title="Context" summary={`${fmtTokens(used)} / ${fmtTokens(limit)} · ${percent}%`}>
           <div className="ctx-meter">
-            <div className="ctx-track" aria-label="Context window breakdown" title="Estimated from what is sent">
+            <div className="ctx-track" aria-label="Context window breakdown" title={ctx?.isEstimated ? "Estimated from what is sent" : "As reported by the CLI"}>
               <div
                 className="ctx-seg sys"
                 style={{
@@ -156,7 +157,7 @@ export default function RightBar() {
                     <span className="ctx-source-tok">{fmtTokens(src.tokens)}</span>
                   </li>
                 ))}
-              {reported > 0 && (
+              {ctx?.isEstimated && reported > 0 && (
                 <li className="ctx-source-row" title="Counted by the CLI across every step of its last turn">
                   <span className="ctx-source-left">Last turn, as reported</span>
                   <span className="ctx-source-tok">{fmtTokens(reported)}</span>

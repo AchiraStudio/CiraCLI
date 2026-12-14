@@ -1,3 +1,4 @@
+import { isRemote } from "../remote-bridge";
 import { useEffect, useState } from "react";
 import {
   BookOpen,
@@ -5,6 +6,7 @@ import {
   FolderPlus,
   FolderTree,
   GitCompare,
+  Globe,
   ListChecks,
   MessageSquare,
   PanelLeft,
@@ -58,6 +60,7 @@ function useCommands(mode: PaletteMode): Command[] {
   const actions: Command[] = [
     { id: "new", group: "Actions", label: "New chat", hint: "Ctrl+N", Icon: Plus, run: s.newChat },
     { id: "model", group: "Actions", label: "Choose agent and model", hint: "Ctrl+M", Icon: SlidersHorizontal, run: () => s.setModelModalOpen(true) },
+    ...(isRemote ? [] : [{ id: "rc", group: "Actions" as const, label: "Remote Control", hint: "/rc", Icon: Globe, run: () => s.setRemoteModalOpen(true) }]),
     { id: "v:chat", group: "Actions", label: "Go to Chat", Icon: MessageSquare, run: () => s.setCenterView("chat") },
     { id: "v:review", group: "Actions", label: "Open Change Review", Icon: GitCompare, run: () => s.openChangeReview(null) },
     { id: "v:intel", group: "Actions", label: "Open Project Intelligence", Icon: BookOpen, run: () => s.openProjectIntelligence() },

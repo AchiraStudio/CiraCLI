@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.3 - 2026-12-15
+
+### New
+
+- **Remote Control.** Type `/rc` to use CiraCLI from a phone or another browser, over your Wi-Fi or a public Cloudflare link. The browser shows the same app, and both sides stay in step. Terminals, folder picking and app setup stay on the computer.
+- **Message queue.** Keep typing while an agent works; queued messages are sent in order.
+- Right-click menu and themed dropdowns.
+
+### Better
+
+- **The context meter shows the real size.** It reports what Claude Code, Antigravity and API models say is in their window, out of the model's true limit, and moves while they work.
+- **Chats keep their memory.** Claude Code and Antigravity now continue their own session, so files they read and commands they ran stay in context between messages.
+- **All your skills are usable.** Every skill is listed by name and opened only when needed. Claude Code loads them as its own skills. Before, only the first couple of dozen were listed.
+- MCP tools are loaded when used, and the meter no longer counts them as if they were all sent.
+- **Fewer tokens.** A project chat sends the project's context once, then only your message and anything in that context that changed. A general chat sends only what you type.
+- Chats are named after the point of the first message, without the greeting, and naming uses no tokens.
+
 ## 0.1.2 - 2026-12-14
 
 ### New

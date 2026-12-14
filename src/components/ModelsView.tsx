@@ -5,6 +5,7 @@ import { DEFAULT_COMPACT_AT, usePick } from "../store";
 import { useUpdater } from "../updater";
 import { modelFor } from "../models";
 import ModelPicker from "./ModelPicker";
+import CustomSelect from "./CustomSelect";
 
 const COMPACT_CHOICES = [0, 100_000, 200_000, DEFAULT_COMPACT_AT, 600_000, 800_000];
 const blank = {
@@ -327,12 +328,16 @@ export default function ModelsView() {
                 </label>
                 <label className="field">
                   <span>Reasoning effort</span>
-                  <select value={form.effort} onChange={(e) => setForm({ ...form, effort: e.target.value })}>
-                    <option value="">Server default</option>
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                  </select>
+                  <CustomSelect
+                    value={form.effort}
+                    onChange={(effort) => setForm({ ...form, effort })}
+                    options={[
+                      { value: "", label: "Server default" },
+                      { value: "low", label: "Low" },
+                      { value: "medium", label: "Medium" },
+                      { value: "high", label: "High" },
+                    ]}
+                  />
                 </label>
                 <label className="field">
                   <span>Time limit (seconds)</span>

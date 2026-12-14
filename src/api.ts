@@ -651,6 +651,28 @@ export const api = {
     invoke<Attached>("terminal_attach", { id, afterSeq }),
   terminalList: () => invoke<TerminalInfo[]>("terminal_list"),
   terminalClose: (id: string) => invoke<void>("terminal_close", { id }),
+
+  remoteStatus: () => invoke<RemoteStatus>("remote_status"),
+  remoteStart: (useTunnel: boolean, allowLan: boolean) =>
+    invoke<RemoteStatus>("remote_start", { useTunnel, allowLan }),
+  remoteStop: () => invoke<RemoteStatus>("remote_stop"),
+  remoteRegenerateToken: () => invoke<RemoteStatus>("remote_regenerate_token"),
+  remoteInstallCloudflared: () => invoke<RemoteStatus>("remote_install_cloudflared"),
 };
+
+export interface RemoteStatus {
+  running: boolean;
+  port: number | null;
+  token: string;
+  localUrl: string | null;
+  lanUrl: string | null;
+  publicUrl: string | null;
+  tunnelStatus: "off" | "starting" | "connected" | "error" | "missing_binary" | string;
+  tunnelError: string | null;
+  allowLan: boolean;
+  useTunnel: boolean;
+  cloudflaredInstalled: boolean;
+  cloudflaredPath: string | null;
+}
 
 export const errorMessage = (e: unknown) => (typeof e === "string" ? e : String(e));

@@ -6,6 +6,7 @@ mod graph;
 mod mcp;
 mod projects;
 mod providers;
+mod remote;
 mod settings;
 mod skills;
 mod terminal;
@@ -63,6 +64,9 @@ pub fn run() {
             app.manage(terminal::manager::Terminals::default());
             app.manage(providers::commands::ActiveRuns::default());
             app.manage(graph::commands::Graphs::default());
+            let rc_state = remote::RemoteControlState::default();
+            remote::attach_event_bridge(app.handle(), &rc_state);
+            app.manage(rc_state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -187,6 +191,11 @@ pub fn run() {
             terminal::commands::terminal_attach,
             terminal::commands::terminal_list,
             terminal::commands::terminal_close,
+            remote::remote_status,
+            remote::remote_start,
+            remote::remote_stop,
+            remote::remote_regenerate_token,
+            remote::remote_install_cloudflared,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -195,6 +204,7 @@ pub fn run() {
         if let tauri::RunEvent::Exit = event {
             handle.state::<terminal::manager::Terminals>().close_all();
             handle.state::<providers::commands::ActiveRuns>().stop_all();
+            handle.state::<remote::RemoteControlState>().stop_all();
         }
     });
 }

@@ -4,6 +4,7 @@ import { motion } from "motion/react";
 import {
   ChevronsUpDown,
   FolderGit2,
+  Globe,
   MessageSquare,
   Moon,
   PanelLeft,
@@ -12,12 +13,13 @@ import {
 } from "lucide-react";
 import { usePick } from "../store";
 import { spring } from "../ui/motion";
+import { isRemote } from "../remote-bridge";
 
 const win = getCurrentWindow();
 
 export default function TitleBar() {
   const [maximized, setMaximized] = useState(false);
-  const { projects, selectedProjectId, leftOpen, rightOpen, toggleLeft, toggleRight, setPalette, theme, toggleTheme } = usePick("projects", "selectedProjectId", "leftOpen", "rightOpen", "toggleLeft", "toggleRight", "setPalette", "theme", "toggleTheme");
+  const { projects, selectedProjectId, leftOpen, rightOpen, toggleLeft, toggleRight, setPalette, theme, toggleTheme, remoteStatus, setRemoteModalOpen } = usePick("projects", "selectedProjectId", "leftOpen", "rightOpen", "toggleLeft", "toggleRight", "setPalette", "theme", "toggleTheme", "remoteStatus", "setRemoteModalOpen");
 
   useEffect(() => {
     const sync = () => win.isMaximized().then(setMaximized);
@@ -76,6 +78,17 @@ export default function TitleBar() {
       <div className="titlebar-spacer" data-tauri-drag-region />
 
       <div className="titlebar-right" data-tauri-drag-region>
+        {remoteStatus?.running && (
+          <button
+            type="button"
+            className="rc-title-pill"
+            onClick={() => setRemoteModalOpen(true)}
+            title="Remote Control is active — click to view link"
+          >
+            <Globe size={12} aria-hidden="true" />
+            <span>RC Live</span>
+          </button>
+        )}
         <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={themeLabel} title={themeLabel}>
           <motion.span
             key={theme}
@@ -99,7 +112,7 @@ export default function TitleBar() {
           <PanelRight size={15} aria-hidden="true" />
         </button>
 
-        <div className="titlebar-controls">
+        {isRemote ? <span className="rc-title-pill">Remote</span> : <div className="titlebar-controls">
           <button type="button" aria-label="Minimize window" onClick={() => win.minimize()}>
             <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
               <path d="M0 5h10" stroke="currentColor" strokeWidth="1.2" />
@@ -126,7 +139,7 @@ export default function TitleBar() {
               <path d="M0 0l10 10M10 0L0 10" stroke="currentColor" strokeWidth="1.2" />
             </svg>
           </button>
-        </div>
+        </div>}
       </div>
     </header>
   );

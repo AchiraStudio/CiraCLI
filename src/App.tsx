@@ -10,10 +10,13 @@ import ViewBoundary from "./components/ViewBoundary";
 import NewTaskModal from "./components/NewTaskModal";
 import FilePreviewModal from "./components/FilePreviewModal";
 import ModelSelectorModal from "./components/ModelSelectorModal";
+import RemoteControlModal from "./components/RemoteControlModal";
+import ContextMenu from "./components/ContextMenu";
 import CommandPalette from "./components/CommandPalette";
 import { useStore, usePick } from "./store";
 import { registerApiName } from "./labels";
 import { spring } from "./ui/motion";
+import { isRemote } from "./remote-bridge";
 import "@fontsource/poppins/400.css";
 import "@fontsource/poppins/500.css";
 import "@fontsource/poppins/600.css";
@@ -149,10 +152,12 @@ export default function App() {
 
         <FloatingNav />
         <ModelSelectorModal />
+        {!isRemote && <RemoteControlModal />}
         <FilePreviewModal />
         <CommandPalette />
         <NewTaskModal />
         <UpdateModal />
+        <ContextMenu />
       </div>
     </MotionConfig>
   );

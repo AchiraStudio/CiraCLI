@@ -3,8 +3,10 @@ import { AnimatePresence, motion } from "motion/react";
 import { Cpu, FolderTree, ListChecks, MessageSquare, Plug, Settings, Sparkles, TerminalSquare } from "lucide-react";
 import { CenterView, usePick } from "../store";
 import { spring } from "../ui/motion";
+import { isRemote } from "../remote-bridge";
 
-const NAV_ITEMS: { id: CenterView; label: string; Icon: typeof MessageSquare }[] = [
+type NavItem = { id: CenterView; label: string; Icon: typeof MessageSquare };
+const NAV_ITEMS = ([
   { id: "chat", label: "Chat", Icon: MessageSquare },
   { id: "files", label: "Files", Icon: FolderTree },
   { id: "terminal", label: "Terminal", Icon: TerminalSquare },
@@ -13,7 +15,8 @@ const NAV_ITEMS: { id: CenterView; label: string; Icon: typeof MessageSquare }[]
   { id: "skills", label: "Skills", Icon: Sparkles },
   { id: "models", label: "Models", Icon: Cpu },
   { id: "settings", label: "Settings", Icon: Settings },
-];
+// A browser gets no terminal on this computer.
+] as NavItem[]).filter((item) => !isRemote || item.id !== "terminal");
 
 const DOCK_SPRING = { type: "spring" as const, stiffness: 420, damping: 32, mass: 0.8 };
 

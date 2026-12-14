@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Bundled sidecar binaries (fetched in CI / dev)
+src-tauri/binaries/cloudflared-*
