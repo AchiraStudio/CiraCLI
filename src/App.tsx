@@ -1,20 +1,34 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { AnimatePresence, motion, MotionConfig } from "motion/react";
 import TitleBar from "./components/TitleBar";
+import FloatingNav from "./components/FloatingNav";
 import LeftBar from "./components/LeftBar";
 import RightBar from "./components/RightBar";
 import ChatStage from "./components/ChatStage";
-import FilesView from "./components/FilesView";
-import TerminalPanel from "./components/TerminalPanel";
-import McpHubView from "./components/McpHubView";
+import UpdateModal from "./components/UpdateModal";
+import ViewBoundary from "./components/ViewBoundary";
+import NewTaskModal from "./components/NewTaskModal";
 import FilePreviewModal from "./components/FilePreviewModal";
 import ModelSelectorModal from "./components/ModelSelectorModal";
 import CommandPalette from "./components/CommandPalette";
-import { useStore } from "./store";
+import { useStore, usePick } from "./store";
+import { registerApiName } from "./labels";
 import { spring } from "./ui/motion";
-import "@fontsource-variable/bricolage-grotesque";
-import "@fontsource-variable/atkinson-hyperlegible-next";
+import "@fontsource/poppins/400.css";
+import "@fontsource/poppins/500.css";
+import "@fontsource/poppins/600.css";
+import "@fontsource/poppins/700.css";
+import "@fontsource/poppins/800.css";
 import "./App.css";
+
+// Loaded on first visit: the terminal alone is a third of a megabyte.
+const FilesView = lazy(() => import("./components/FilesView"));
+const TerminalPanel = lazy(() => import("./components/TerminalPanel"));
+const McpHubView = lazy(() => import("./components/McpHubView"));
+const SkillsHubView = lazy(() => import("./components/SkillsHubView"));
+const ModelsView = lazy(() => import("./components/ModelsView"));
+const TasksView = lazy(() => import("./components/TasksView"));
+const SettingsView = lazy(() => import("./components/SettingsView"));
 
 function Toast({ kind, text, onClose }: { kind: "error" | "notice"; text: string; onClose: () => void }) {
   return (
@@ -35,20 +49,14 @@ function Toast({ kind, text, onClose }: { kind: "error" | "notice"; text: string
 }
 
 export default function App() {
-  const {
-    theme,
-    selectedProjectId,
-    centerView,
-    leftOpen,
-    rightOpen,
-    setLeftOpen,
-    setRightOpen,
-    error,
-    notice,
-    bootstrap,
-    clearError,
-    clearNotice,
-  } = useStore();
+  const { theme, selectedProjectId, centerView, leftOpen, rightOpen, setLeftOpen, setRightOpen, error, notice, bootstrap, clearError, clearNotice } = usePick("theme", "selectedProjectId", "centerView", "leftOpen", "rightOpen", "setLeftOpen", "setRightOpen", "error", "notice", "bootstrap", "clearError", "clearNotice");
+
+  // Once opened, a view stays mounted so its state survives switching away.
+  const [visited, setVisited] = useState(() => new Set([centerView]));
+  if (!visited.has(centerView)) setVisited(new Set(visited).add(centerView));
+
+  const providers = useStore((s) => s.providers);
+  for (const p of providers) if (/^(api|cli):/.test(p.id)) registerApiName(p.id, p.name);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -85,6 +93,7 @@ export default function App() {
         n: s.newChat,
         b: s.toggleLeft,
         m: () => s.setModelModalOpen(true),
+        ",": () => s.setCenterView("settings"),
       };
       const action = actions[e.key.toLowerCase()];
       if (!action) return;
@@ -118,15 +127,19 @@ export default function App() {
             <div {...view("chat")}>
               <ChatStage />
             </div>
-            <div {...view("files")}>
-              <FilesView />
-            </div>
-            <div {...view("terminal")}>
-              <TerminalPanel key={selectedProjectId ?? "global"} projectId={selectedProjectId} />
-            </div>
-            <div {...view("mcp")}>
-              <McpHubView />
-            </div>
+            <Suspense fallback={null}>
+              <div {...view("files")}>{visited.has("files") && <ViewBoundary><FilesView /></ViewBoundary>}</div>
+              <div {...view("terminal")}>
+                {visited.has("terminal") && (
+                  <TerminalPanel key={selectedProjectId ?? "global"} projectId={selectedProjectId} />
+                )}
+              </div>
+              <div {...view("mcp")}>{visited.has("mcp") && <ViewBoundary><McpHubView /></ViewBoundary>}</div>
+              <div {...view("skills")}>{visited.has("skills") && <ViewBoundary><SkillsHubView /></ViewBoundary>}</div>
+              <div {...view("models")}>{visited.has("models") && <ViewBoundary><ModelsView /></ViewBoundary>}</div>
+              <div {...view("tasks")}>{visited.has("tasks") && <ViewBoundary><TasksView /></ViewBoundary>}</div>
+              <div {...view("settings")}>{visited.has("settings") && <ViewBoundary><SettingsView /></ViewBoundary>}</div>
+            </Suspense>
           </main>
 
           <div className={rightOpen ? "drawer-right open" : "drawer-right closed"} inert={!rightOpen}>
@@ -134,9 +147,12 @@ export default function App() {
           </div>
         </div>
 
+        <FloatingNav />
         <ModelSelectorModal />
         <FilePreviewModal />
         <CommandPalette />
+        <NewTaskModal />
+        <UpdateModal />
       </div>
     </MotionConfig>
   );

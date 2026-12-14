@@ -19,9 +19,8 @@ Both themes ship, light by default, user's choice is remembered.
 
 ## Type
 
-- Headings: Bricolage Grotesque. Irregular, friendly shapes give the app a voice.
-- Text and controls: Atkinson Hyperlegible Next. Drawn for legibility, so dense UI stays readable.
-- Code: Cascadia Code, already on Windows.
+- UI and headings: Poppins (weights 400–800). Geometric, clean, and warm across headings and controls.
+- Code and terminal: Cascadia Code, already on Windows.
 - Fonts are bundled. The app never fetches them from the network.
 
 ## Shape

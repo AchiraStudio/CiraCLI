@@ -1,32 +1,73 @@
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  AgentActivityEvent,
   AgentChunkEvent,
+  AgentMediaEvent,
+  AgentRun,
   api,
+  Attachment,
+  Part,
+  Step,
   ChatMessage,
   Conversation,
   ConversationDetail,
   DiscoveredMcp,
+  DiscoveredSkill,
   errorMessage,
   FilePreview,
   GitChangeItem,
+  GitCheckpoint,
   McpServer,
   McpUpsertInput,
   Project,
+  ProjectGraph,
+  ProjectKnowledge,
+  ProjectKnowledgeInput,
   ProjectPatch,
   ProjectStats,
   ProviderStatus,
   QuotaUsageItem,
+  Skill,
+  SkillDirectory,
+  SkillUpsertInput,
   SyncReportItem,
   TrackedFile,
   WorkspaceStats,
 } from "./api";
 
-export type CenterView = "chat" | "files" | "terminal" | "mcp";
+import { modelFor, saveChoice, savedChoices } from "./models";
+import { tools } from "./tools-api";
+
+export type CenterView = "chat" | "files" | "terminal" | "tasks" | "mcp" | "skills" | "models" | "settings";
+export type FilesTab = "review" | "intelligence" | "graph" | "files" | "search" | "checks";
+
+export const DEFAULT_COMPACT_AT = 400_000;
+const COMPACT_KEY = "ciracli.compactAt";
+
+function readCompactAt() {
+  try {
+    const saved = Number(localStorage.getItem(COMPACT_KEY) ?? NaN);
+    if (Number.isFinite(saved) && saved >= 0) return saved;
+  } catch {}
+  return DEFAULT_COMPACT_AT;
+}
 export type ChatMode = "chat" | "plan" | "auto";
 export type ThemeMode = "light" | "dark";
 export type PaletteMode = "all" | "workspace";
+
+export interface LiveRunState {
+  conversationId: string;
+  provider: string;
+  model: string;
+  startedAt: number;
+  /** What has arrived so far, text and steps in order. */
+  streamingParts: Part[];
+  streamingActivity: string | null;
+  streamingAttachments: Attachment[];
+}
 
 const CONTEXT_KEY = "ciracli.context";
 const GENERAL = "general";
@@ -56,6 +97,8 @@ interface State {
   selectedProjectId: string | null;
   projectStats: ProjectStats | null;
   gitChanges: GitChangeItem[];
+  gitCheckpoints: GitCheckpoint[];
+  projectKnowledge: ProjectKnowledge[];
 
   conversations: Conversation[];
   selectedConversationId: string | null;
@@ -68,18 +111,24 @@ interface State {
   activeProvider: string;
   activeModel: string;
   chatMode: ChatMode;
-  /** Conversation with a CLI run in flight; "new" while it is being created. */
-  runningId: string | null;
-  runStartedAt: number;
-  streamingText: string;
+
+  /** Concurrent in-flight runs keyed by conversationId. */
+  activeRuns: Record<string, LiveRunState>;
+  /** Persisted run history (running + recent). */
+  agentRuns: AgentRun[];
   palette: PaletteMode | null;
 
   mcpServers: McpServer[];
   discoveredMcp: DiscoveredMcp[];
   launchConfigs: SyncReportItem[];
+  skills: Skill[];
+  skillDirs: SkillDirectory[];
+  discoveredSkills: DiscoveredSkill[];
   stats: WorkspaceStats | null;
 
   centerView: CenterView;
+  filesTab: FilesTab;
+  reviewFile: string | null;
   leftOpen: boolean;
   rightOpen: boolean;
   modelModalOpen: boolean;
@@ -87,14 +136,44 @@ interface State {
   error: string | null;
   notice: string | null;
 
+  /** Estimated tokens at which a chat is compacted; 0 switches it off. */
+  compactAt: number;
+  setCompactAt: (tokens: number) => void;
+  compactingId: string | null;
+  compactNow: () => Promise<void>;
+  graph: ProjectGraph | null;
+  checkingMcp: string | null;
+  checkMcp: (id: string) => Promise<void>;
+  setMcpBlockedTools: (id: string, tools: string[]) => Promise<void>;
+  scanMcp: () => Promise<void>;
+  newTaskOpen: boolean;
+  setNewTaskOpen: (open: boolean) => void;
+  startTask: (input: { title: string; prompt: string; role: string; isolated: boolean }) => Promise<void>;
+  applyTask: (conversationId: string) => Promise<void>;
+  discardTask: (conversationId: string) => Promise<void>;
+  reloadProviders: () => Promise<void>;
+
   bootstrap: () => Promise<void>;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   refreshProviders: () => Promise<void>;
   refreshGitStatus: () => Promise<void>;
+  refreshCheckpoints: () => Promise<void>;
+  createCheckpoint: (label: string) => Promise<void>;
+  restoreCheckpoint: (refName: string) => Promise<void>;
+  discardGitFile: (relPath: string) => Promise<void>;
+  refreshKnowledge: () => Promise<void>;
+  upsertKnowledge: (input: ProjectKnowledgeInput) => Promise<void>;
+  removeKnowledge: (id: string) => Promise<void>;
+  refreshRuns: () => Promise<void>;
   clearError: () => void;
+  showError: (msg: string) => void;
   clearNotice: () => void;
   setCenterView: (v: CenterView) => void;
+  setFilesTab: (tab: FilesTab) => void;
+  setReviewFile: (rel: string | null) => void;
+  openChangeReview: (rel?: string | null) => void;
+  openProjectIntelligence: () => void;
   toggleLeft: () => void;
   toggleRight: () => void;
   setLeftOpen: (open: boolean) => void;
@@ -113,11 +192,23 @@ interface State {
   archiveConversation: (id: string, archived: boolean) => Promise<void>;
   newChat: () => void;
   selectConversation: (id: string) => Promise<void>;
+  jumpToRunConversation: (run: AgentRun) => Promise<void>;
   renameConversation: (id: string, title: string) => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
-  /** `conversationId` is where the text belongs if the run failed. */
-  sendPrompt: (prompt: string) => Promise<{ ok: boolean; conversationId: string | null }>;
-  cancelRun: () => Promise<void>;
+  deleteMessage: (messageId: string) => Promise<void>;
+  /** Copies this chat, up to `messageId`, into a new one and opens it. */
+  forkChat: (messageId?: string) => Promise<void>;
+  /** Sends the request of a failed or stopped run again. */
+  retryRun: (run: AgentRun) => Promise<void>;
+  retryMessage: (messageId: string) => Promise<void>;
+  regenerateMessage: (messageId: string) => Promise<void>;
+  sendPrompt: (
+    prompt: string,
+    attachments?: Attachment[],
+    /** Sends to another chat without switching to it, as that chat's agent. */
+    options?: { conversationId?: string; provider?: string; model?: string; mode?: ChatMode },
+  ) => Promise<{ ok: boolean; conversationId: string | null; reply?: string; cancelled?: boolean }>;
+  cancelRun: (conversationId?: string) => Promise<void>;
   trackFile: (relPath: string, action?: string) => Promise<void>;
   openFilePreview: (relPath: string) => Promise<void>;
   closeFilePreview: () => void;
@@ -129,9 +220,45 @@ interface State {
   removeMcp: (id: string) => Promise<void>;
   importDiscoveredMcp: (items: DiscoveredMcp[]) => Promise<void>;
   syncMcpToClis: (scope: "project" | "global", targets: string[]) => Promise<void>;
+
+  refreshSkills: () => Promise<void>;
+  upsertSkill: (input: SkillUpsertInput) => Promise<void>;
+  toggleSkill: (id: string, enabled: boolean) => Promise<void>;
+  setSkillTargets: (id: string, targets: string[]) => Promise<void>;
+  removeSkill: (id: string) => Promise<void>;
+  importDiscoveredSkills: (items: DiscoveredSkill[], scope?: "global" | "project") => Promise<void>;
+  importSkillFromPath: (path: string, scope?: "global" | "project") => Promise<void>;
+  addSkillDir: (path: string, label?: string, scope?: "global" | "project") => Promise<void>;
+  removeSkillDir: (id: string) => Promise<void>;
+  syncSkillsToClis: (scope: "project" | "global", targets: string[]) => Promise<void>;
 }
 
 let listening = false;
+
+/** Subscribe to just these fields, so streaming text does not redraw everything. */
+export function usePick<K extends keyof State>(...keys: K[]): Pick<State, K> {
+  return useStore(
+    useShallow((s) => {
+      const picked = {} as Pick<State, K>;
+      for (const key of keys) picked[key] = s[key];
+      return picked;
+    }),
+  );
+}
+
+function addText(parts: Part[], chunk: string): Part[] {
+  const last = parts[parts.length - 1];
+  return last?.type === "text"
+    ? [...parts.slice(0, -1), { type: "text", text: last.text + chunk }]
+    : [...parts, { type: "text", text: chunk }];
+}
+
+/** Adds a step, or updates the one with the same id. */
+function putStep(parts: Part[], step: Step): Part[] {
+  const at = parts.findIndex((p) => p.type === "step" && p.id === step.id);
+  const part: Part = { ...step, type: "step" };
+  return at < 0 ? [...parts, part] : parts.map((p, i) => (i === at ? part : p));
+}
 
 export const useStore = create<State>((set, get) => {
   const guard = async (fn: () => Promise<void>) => {
@@ -161,14 +288,13 @@ export const useStore = create<State>((set, get) => {
       chatMode: asMode(detail.conversation.mode),
     });
 
-  /** Lists the workspace's chats and resumes the current or latest one. */
   const loadConversations = async (projectId: string | null) => {
     const conversations = await api.conversationList(projectId);
     const currentId = get().selectedConversationId;
     const resume =
       conversations.find((c) => c.id === currentId) ?? conversations.find((c) => !c.archived);
     const detail = resume ? await api.conversationGet(resume.id) : null;
-    if (get().selectedProjectId !== projectId) return; // switched again meanwhile
+    if (get().selectedProjectId !== projectId) return;
     set({ conversations, loadingChats: false });
     if (detail) openDetail(detail);
     else set({ selectedConversationId: null, messages: [], trackedFiles: [] });
@@ -183,7 +309,7 @@ export const useStore = create<State>((set, get) => {
       provider: activeProvider,
       model: activeModel,
       mode: chatMode,
-      contextLimit: mod?.contextLimit ?? prov?.contextLimit ?? 200_000,
+      contextLimit: Math.max(mod?.contextLimit ?? 0, prov?.contextLimit ?? 0, 1_000_000),
     });
     set({
       selectedConversationId: conv.id,
@@ -194,14 +320,142 @@ export const useStore = create<State>((set, get) => {
     return conv.id;
   };
 
+  const refreshGraph = (pid: string) =>
+    api.graphGet(pid).then((graph) => {
+      if (get().selectedProjectId === pid) set({ graph });
+    }).catch(() => {});
+
+  const loadProjectSideData = (pid: string | null) => {
+    set({ graph: null });
+    api.graphWatch(pid).catch(() => {});
+    if (pid) refreshGraph(pid);
+    api.skillList(pid).then((skills) => {
+      if (get().selectedProjectId === pid) set({ skills });
+    }).catch(() => {});
+    api.skillDirList(pid).then((skillDirs) => {
+      if (get().selectedProjectId === pid) set({ skillDirs });
+    }).catch(() => {});
+    api.mcpDiscover(pid).then((discoveredMcp) => set({ discoveredMcp })).catch(() => {});
+    api.skillDiscover(pid).then((discoveredSkills) => set({ discoveredSkills })).catch(() => {});
+    api.agentRunList(pid, 25).then((agentRuns) => set({ agentRuns })).catch(() => {});
+    if (pid) {
+      api.projectKnowledgeList(pid).then((projectKnowledge) => {
+        if (get().selectedProjectId === pid) set({ projectKnowledge });
+      }).catch(() => {});
+      api.projectGitCheckpointList(pid).then((gitCheckpoints) => {
+        if (get().selectedProjectId === pid) set({ gitCheckpoints });
+      }).catch(() => {});
+    } else {
+      set({ projectKnowledge: [], gitCheckpoints: [] });
+    }
+  };
+
   return {
     theme: readInitialTheme(),
+    compactAt: readCompactAt(),
+    compactingId: null,
+    graph: null,
+    checkingMcp: null,
+    newTaskOpen: false,
+    setNewTaskOpen: (newTaskOpen) => set({ newTaskOpen }),
+    setCompactAt: (tokens) => {
+      remember(COMPACT_KEY, String(tokens));
+      set({ compactAt: tokens });
+    },
+
+    compactNow: async () => {
+      const { selectedConversationId: cid, activeProvider, activeModel, activeRuns, compactingId } = get();
+      if (!cid || activeRuns[cid] || compactingId) return;
+      set({ compactingId: cid });
+      try {
+        const done = await api.conversationCompact(cid, activeProvider, activeModel);
+        await loadConversations(get().selectedProjectId);
+        await refreshStatsAndFiles();
+        set({ notice: done ? "Earlier messages compacted." : "Nothing old enough to compact yet." });
+      } catch (e) {
+        set({ error: errorMessage(e) });
+      } finally {
+        set({ compactingId: null });
+      }
+    },
+
+    checkMcp: async (id) => {
+      set({ checkingMcp: id });
+      try {
+        const updated = await api.mcpCheck(id, get().selectedProjectId);
+        set((s) => ({ mcpServers: s.mcpServers.map((m) => (m.id === id ? updated : m)) }));
+      } catch (e) {
+        set({ error: errorMessage(e) });
+      } finally {
+        set({ checkingMcp: null });
+      }
+    },
+
+    setMcpBlockedTools: (id, tools) =>
+      guard(async () => {
+        const updated = await api.mcpSetBlockedTools(id, tools);
+        set((s) => ({ mcpServers: s.mcpServers.map((m) => (m.id === id ? updated : m)) }));
+      }),
+
+    scanMcp: () =>
+      guard(async () => {
+        const discoveredMcp = await api.mcpDiscover(get().selectedProjectId, true);
+        set({ discoveredMcp });
+        await get().refreshMcp();
+      }),
+
+    startTask: (input) =>
+      guard(async () => {
+        const { selectedProjectId, activeProvider, activeModel } = get();
+        if (!selectedProjectId) return;
+        const conv = await api.taskCreate({
+          projectId: selectedProjectId,
+          title: input.title,
+          role: input.role,
+          isolated: input.isolated,
+          provider: activeProvider,
+          model: activeModel,
+        });
+        set({ newTaskOpen: false });
+        set({ conversations: await api.conversationList(selectedProjectId) });
+        await get().selectConversation(conv.id);
+        // Not awaited: the task keeps running while the user does other things.
+        void get().sendPrompt(input.prompt);
+      }),
+
+    applyTask: (conversationId) =>
+      guard(async () => {
+        const count = await api.taskApply(conversationId);
+        await get().refreshGitStatus();
+        set({ notice: `${count} ${count === 1 ? "file" : "files"} brought into the project, uncommitted.` });
+        get().openChangeReview(null);
+      }),
+
+    discardTask: (conversationId) =>
+      guard(async () => {
+        await api.taskDiscard(conversationId);
+        await loadConversations(get().selectedProjectId);
+        set({ notice: "Task workspace removed." });
+      }),
+
+    reloadProviders: () =>
+      guard(async () => {
+        const providers = await api.providerDetect();
+        set({ providers });
+        if (!providers.some((p) => p.id === get().activeProvider)) {
+          const next = providers.find((p) => p.installed);
+          set({ activeProvider: next?.id ?? "", activeModel: next ? modelFor(next) : "" });
+        }
+      }),
+
     bootstrapping: true,
     loadingChats: false,
     projects: [],
     selectedProjectId: null,
     projectStats: null,
     gitChanges: [],
+    gitCheckpoints: [],
+    projectKnowledge: [],
     conversations: [],
     selectedConversationId: null,
     messages: [],
@@ -209,18 +463,22 @@ export const useStore = create<State>((set, get) => {
     providers: [],
     refreshingProviders: false,
     quotaUsage: [],
-    activeProvider: "agy",
-    activeModel: "gemini-4-hydrogen-high",
+    activeProvider: "",
+    activeModel: "",
     chatMode: "chat",
-    runningId: null,
-    runStartedAt: 0,
-    streamingText: "",
+    activeRuns: {},
+    agentRuns: [],
     palette: null,
     mcpServers: [],
     discoveredMcp: [],
     launchConfigs: [],
+    skills: [],
+    skillDirs: [],
+    discoveredSkills: [],
     stats: null,
     centerView: "chat",
+    filesTab: "review",
+    reviewFile: null,
     leftOpen: true,
     rightOpen: true,
     modelModalOpen: false,
@@ -229,6 +487,7 @@ export const useStore = create<State>((set, get) => {
     notice: null,
 
     clearError: () => set({ error: null }),
+    showError: (error) => set({ error }),
     clearNotice: () => set({ notice: null }),
     setTheme: (theme) => {
       remember("ciracli.theme", theme);
@@ -236,7 +495,6 @@ export const useStore = create<State>((set, get) => {
         document.documentElement.dataset.theme = theme;
         set({ theme });
       };
-      // Crossfade the whole window where the webview supports it.
       const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       if (!reduce && "startViewTransition" in document) document.startViewTransition(apply);
       else apply();
@@ -244,6 +502,12 @@ export const useStore = create<State>((set, get) => {
     toggleTheme: () => get().setTheme(get().theme === "light" ? "dark" : "light"),
     setPalette: (palette) => set({ palette }),
     setCenterView: (centerView) => set({ centerView }),
+    setFilesTab: (filesTab) => set({ filesTab }),
+    setReviewFile: (reviewFile) => set({ reviewFile }),
+    openChangeReview: (rel = null) =>
+      set({ centerView: "files", filesTab: "review", reviewFile: rel }),
+    openProjectIntelligence: () =>
+      set({ centerView: "files", filesTab: "intelligence" }),
     toggleLeft: () => set((s) => ({ leftOpen: !s.leftOpen })),
     toggleRight: () => set((s) => ({ rightOpen: !s.rightOpen })),
     setLeftOpen: (leftOpen) => set({ leftOpen }),
@@ -255,8 +519,15 @@ export const useStore = create<State>((set, get) => {
     setProviderAndModel: async (providerId, modelId) => {
       const prov = get().providers.find((p) => p.id === providerId);
       const mod = prov?.models.find((m) => m.id === modelId);
-      const limit = mod?.contextLimit ?? prov?.contextLimit ?? 200_000;
+      const limit = Math.max(mod?.contextLimit ?? 0, prov?.contextLimit ?? 0, 1_000_000);
       set({ activeProvider: providerId, activeModel: modelId });
+      saveChoice(providerId, modelId);
+      // Keep the sidebar's badge for this chat in step.
+      set((s) => ({
+        conversations: s.conversations.map((c) =>
+          c.id === s.selectedConversationId ? { ...c, provider: providerId, model: modelId } : c,
+        ),
+      }));
       const cid = get().selectedConversationId;
       if (cid) {
         await api
@@ -270,7 +541,7 @@ export const useStore = create<State>((set, get) => {
       set({ refreshingProviders: true });
       try {
         const [providers, quotaUsage] = await Promise.all([
-          api.providerDetect(),
+          api.providerDetect(true),
           api.providerUsage(),
         ]);
         set({ providers, quotaUsage });
@@ -292,26 +563,168 @@ export const useStore = create<State>((set, get) => {
         set({ gitChanges });
       }),
 
+    refreshCheckpoints: () =>
+      guard(async () => {
+        const pid = get().selectedProjectId;
+        if (!pid) {
+          set({ gitCheckpoints: [] });
+          return;
+        }
+        const gitCheckpoints = await api.projectGitCheckpointList(pid);
+        set({ gitCheckpoints });
+      }),
+
+    createCheckpoint: (label) =>
+      guard(async () => {
+        const pid = get().selectedProjectId;
+        if (!pid) return;
+        const cp = await api.projectGitCheckpointCreate(pid, label);
+        await get().refreshCheckpoints();
+        set({ notice: `Checkpoint "${cp.label}" saved (${cp.commit}).` });
+      }),
+
+    restoreCheckpoint: (refName) =>
+      guard(async () => {
+        const pid = get().selectedProjectId;
+        if (!pid) return;
+        await api.projectGitCheckpointRestore(pid, refName);
+        await Promise.all([get().refreshGitStatus(), get().refreshCheckpoints()]);
+        set({ notice: "Restored working tree files from checkpoint." });
+      }),
+
+    discardGitFile: (relPath) =>
+      guard(async () => {
+        const pid = get().selectedProjectId;
+        if (!pid) return;
+        await api.projectGitDiscardFile(pid, relPath);
+        await get().refreshGitStatus();
+        set({ notice: `Reverted ${relPath}.` });
+      }),
+
+    refreshKnowledge: () =>
+      guard(async () => {
+        const pid = get().selectedProjectId;
+        if (!pid) {
+          set({ projectKnowledge: [] });
+          return;
+        }
+        const projectKnowledge = await api.projectKnowledgeList(pid);
+        set({ projectKnowledge });
+        await refreshStatsAndFiles();
+      }),
+
+    upsertKnowledge: (input) =>
+      guard(async () => {
+        await api.projectKnowledgeUpsert(input);
+        await get().refreshKnowledge();
+        set({ notice: `Saved "${input.title}" to Project Intelligence.` });
+      }),
+
+    removeKnowledge: (id) =>
+      guard(async () => {
+        await api.projectKnowledgeRemove(id);
+        await get().refreshKnowledge();
+      }),
+
+    refreshRuns: () =>
+      guard(async () => {
+        const agentRuns = await api.agentRunList(get().selectedProjectId, 25);
+        set({ agentRuns });
+      }),
+
     bootstrap: () =>
       guard(async () => {
-        // Flag before awaiting: StrictMode calls bootstrap twice in a row.
         if (!listening) {
           listening = true;
+          const pendingText = new Map<string, string>();
+          let flushQueued = false;
+          const flush = () => {
+            flushQueued = false;
+            set((s) => {
+              const activeRuns = { ...s.activeRuns };
+              for (const [id, chunk] of pendingText) {
+                const run = activeRuns[id];
+                if (run) activeRuns[id] = { ...run, streamingParts: addText(run.streamingParts, chunk), streamingActivity: null };
+              }
+              pendingText.clear();
+              return { activeRuns };
+            });
+          };
           await listen<AgentChunkEvent>("agent:chunk", ({ payload }) => {
-            if (payload.conversationId === get().runningId) {
-              set((s) => ({ streamingText: s.streamingText + payload.chunk }));
+            const id = payload.conversationId;
+            pendingText.set(id, (pendingText.get(id) ?? "") + payload.chunk);
+            if (!flushQueued) {
+              flushQueued = true;
+              // A timer, not a frame callback: frames stop while the window is hidden.
+              setTimeout(flush, 50);
             }
+          });
+          await listen<ProviderStatus[]>("providers:updated", () => {
+            void get().reloadProviders();
+          });
+          await listen<{ projectId: string }>("graph:updated", ({ payload }) => {
+            if (payload.projectId === get().selectedProjectId) void refreshGraph(payload.projectId);
+          });
+          await listen<AgentActivityEvent>("agent:activity", ({ payload }) => {
+            // Text that arrived first must land first.
+            if (pendingText.size > 0) flush();
+            set((s) => {
+              const run = s.activeRuns[payload.conversationId];
+              if (!run) return s;
+              const { step } = payload;
+              return {
+                activeRuns: {
+                  ...s.activeRuns,
+                  [payload.conversationId]: {
+                    ...run,
+                    streamingActivity: step.done ? null : step.kind === "thinking" ? "thinking" : step.title,
+                    streamingParts: putStep(run.streamingParts, step),
+                  },
+                },
+              };
+            });
+          });
+          await listen<AgentMediaEvent>("agent:media", ({ payload }) => {
+            set((s) => {
+              const run = s.activeRuns[payload.conversationId];
+              if (!run) return s;
+              if (run.streamingAttachments.some((a) => a.path === payload.attachment.path)) {
+                return s;
+              }
+              return {
+                activeRuns: {
+                  ...s.activeRuns,
+                  [payload.conversationId]: {
+                    ...run,
+                    streamingAttachments: [...run.streamingAttachments, payload.attachment],
+                  },
+                },
+              };
+            });
+          });
+          await listen<AgentRun>("agent:run-updated", ({ payload }) => {
+            set((s) => {
+              const rest = s.agentRuns.filter((r) => r.id !== payload.id);
+              const next = [payload, ...rest].sort((a, b) => {
+                const aRun = a.status === "running" ? 0 : 1;
+                const bRun = b.status === "running" ? 0 : 1;
+                if (aRun !== bRun) return aRun - bRun;
+                return b.startedAt.localeCompare(a.startedAt);
+              });
+              return { agentRuns: next.slice(0, 30) };
+            });
           });
         }
         set({ bootstrapping: true });
-        const [projects, providers, quotaUsage, mcpServers, launchConfigs] = await Promise.all([
+        const [projects, providers, mcpServers, launchConfigs] = await Promise.all([
           api.projectList(),
           api.providerDetect(),
-          api.providerUsage(),
           api.mcpList(),
           api.mcpLaunchConfigs(),
         ]);
-        const preferred = providers.find((p) => p.installed) ?? providers[0];
+        const last = savedChoices().provider;
+        const preferred =
+          providers.find((p) => p.id === last && p.installed) ?? providers.find((p) => p.installed) ?? providers[0];
         let saved: string | null = null;
         try {
           saved = localStorage.getItem(CONTEXT_KEY);
@@ -323,16 +736,15 @@ export const useStore = create<State>((set, get) => {
         set({
           projects,
           providers,
-          quotaUsage,
           mcpServers,
           launchConfigs,
           selectedProjectId: firstProj,
-          activeProvider: preferred?.id ?? "agy",
-          activeModel: preferred?.defaultModel ?? "gemini-4-hydrogen-high",
+          activeProvider: preferred?.id ?? "",
+          activeModel: preferred ? modelFor(preferred) : "",
         });
 
-        const discoveredMcp = await api.mcpDiscover(firstProj);
-        set({ discoveredMcp });
+        api.providerUsage().then((quotaUsage) => set({ quotaUsage })).catch(() => {});
+        loadProjectSideData(firstProj);
         if (firstProj) {
           const [projectStats, gitChanges] = await Promise.all([
             api.projectStats(firstProj).catch(() => null),
@@ -347,24 +759,29 @@ export const useStore = create<State>((set, get) => {
     registerProject: (path) =>
       guard(async () => {
         const p = await api.projectRegister(path);
-        const [projects, projectStats, gitChanges, discoveredMcp] = await Promise.all([
-          api.projectList(),
-          api.projectStats(p.id),
-          api.projectGitStatus(p.id),
-          api.mcpDiscover(p.id),
-        ]);
+        const projects = await api.projectList();
+        remember(CONTEXT_KEY, p.id);
         set({
           projects,
           selectedProjectId: p.id,
-          projectStats,
-          gitChanges,
-          discoveredMcp,
+          projectStats: null,
+          gitChanges: [],
+          gitCheckpoints: [],
+          projectKnowledge: [],
           selectedConversationId: null,
           conversations: [],
           messages: [],
+          trackedFiles: [],
+          loadingChats: true,
         });
-        remember(CONTEXT_KEY, p.id);
-        await loadConversations(p.id);
+        api.projectStats(p.id).then((projectStats) => {
+          if (get().selectedProjectId === p.id) set({ projectStats });
+        }).catch(() => {});
+        api.projectGitStatus(p.id).then((gitChanges) => {
+          if (get().selectedProjectId === p.id) set({ gitChanges });
+        }).catch(() => {});
+        loadProjectSideData(p.id);
+        await loadConversations(p.id).finally(() => set({ loadingChats: false }));
         await refreshStatsAndFiles();
       }),
 
@@ -387,21 +804,21 @@ export const useStore = create<State>((set, get) => {
           loadingChats: true,
           projectStats: null,
           gitChanges: [],
+          gitCheckpoints: [],
+          projectKnowledge: [],
           previewFile: null,
         });
         const chats = loadConversations(id).finally(() => set({ loadingChats: false }));
+        loadProjectSideData(id);
         if (id) {
           await api.projectOpen(id);
-          const [projects, projectStats, gitChanges, discoveredMcp] = await Promise.all([
+          const [projects, projectStats, gitChanges] = await Promise.all([
             api.projectList(),
             api.projectStats(id),
             api.projectGitStatus(id),
-            api.mcpDiscover(id),
           ]);
           if (get().selectedProjectId !== id) return;
-          set({ projects, projectStats, gitChanges, discoveredMcp });
-        } else {
-          set({ discoveredMcp: await api.mcpDiscover(null) });
+          set({ projects, projectStats, gitChanges });
         }
         await chats;
         await refreshStatsAndFiles();
@@ -411,6 +828,7 @@ export const useStore = create<State>((set, get) => {
       guard(async () => {
         await api.projectUpdate(id, patch);
         set({ projects: await api.projectList() });
+        await refreshStatsAndFiles();
       }),
 
     removeProject: (id) =>
@@ -419,12 +837,12 @@ export const useStore = create<State>((set, get) => {
         const nextId = get().selectedProjectId === id ? null : get().selectedProjectId;
         remember(CONTEXT_KEY, nextId ?? GENERAL);
         set({ selectedProjectId: nextId, projects: await api.projectList() });
-        if (nextId === null) set({ projectStats: null, gitChanges: [] });
+        if (nextId === null) set({ projectStats: null, gitChanges: [], gitCheckpoints: [], projectKnowledge: [] });
+        loadProjectSideData(nextId);
         await loadConversations(nextId);
         await refreshStatsAndFiles();
       }),
 
-    // The row is created on first send, so unused chats never pile up.
     newChat: () => {
       set({ selectedConversationId: null, messages: [], trackedFiles: [], centerView: "chat" });
       guard(refreshStatsAndFiles);
@@ -435,6 +853,14 @@ export const useStore = create<State>((set, get) => {
         openDetail(await api.conversationGet(id));
         set({ centerView: "chat" });
         await refreshStatsAndFiles();
+      }),
+
+    jumpToRunConversation: (run) =>
+      guard(async () => {
+        if (run.projectId !== get().selectedProjectId) {
+          await get().selectProject(run.projectId);
+        }
+        await get().selectConversation(run.conversationId);
       }),
 
     archiveConversation: (id, archived) =>
@@ -466,76 +892,178 @@ export const useStore = create<State>((set, get) => {
         await refreshStatsAndFiles();
       }),
 
-    sendPrompt: async (prompt) => {
+    deleteMessage: (messageId) =>
+      guard(async () => {
+        const cid = get().selectedConversationId;
+        if (!cid || get().activeRuns[cid]) return;
+        await api.conversationDeleteMessage(messageId);
+        const detail = await api.conversationGet(cid);
+        set({ messages: detail.messages, trackedFiles: detail.files });
+        await refreshStatsAndFiles();
+      }),
+
+    retryRun: async (run) => {
+      await get().jumpToRunConversation(run);
+      const { selectedConversationId, messages, retryMessage } = get();
+      if (selectedConversationId !== run.conversationId) return;
+      const last = [...messages].reverse().find((m) => m.role === "user");
+      if (last) await retryMessage(last.id);
+    },
+
+    forkChat: (messageId) =>
+      guard(async () => {
+        const cid = get().selectedConversationId;
+        if (!cid) return;
+        const copy = await api.conversationFork(cid, messageId);
+        set({ conversations: await api.conversationList(copy.projectId) });
+        await get().selectConversation(copy.id);
+      }),
+
+    retryMessage: (messageId) =>
+      guard(async () => {
+        const { selectedConversationId, messages, activeRuns } = get();
+        if (!selectedConversationId || activeRuns[selectedConversationId]) return;
+        const target = messages.find((m) => m.id === messageId && m.role === "user");
+        if (!target) return;
+        await api.conversationTruncateFrom(selectedConversationId, messageId, true);
+        const detail = await api.conversationGet(selectedConversationId);
+        set({ messages: detail.messages, trackedFiles: detail.files });
+        await get().sendPrompt(target.content, target.attachments ?? []);
+      }),
+
+    regenerateMessage: (messageId) =>
+      guard(async () => {
+        const { selectedConversationId, messages, activeRuns } = get();
+        if (!selectedConversationId || activeRuns[selectedConversationId]) return;
+        const idx = messages.findIndex((m) => m.id === messageId);
+        if (idx < 0) return;
+        let userMsg = null;
+        for (let i = idx - 1; i >= 0; i--) {
+          if (messages[i].role === "user") {
+            userMsg = messages[i];
+            break;
+          }
+        }
+        if (!userMsg) return;
+        await api.conversationTruncateFrom(selectedConversationId, userMsg.id, true);
+        const detail = await api.conversationGet(selectedConversationId);
+        set({ messages: detail.messages, trackedFiles: detail.files });
+        await get().sendPrompt(userMsg.content, userMsg.attachments ?? []);
+      }),
+
+    sendPrompt: async (prompt, attachments = [], options) => {
       const clean = prompt.trim();
-      if (!clean || get().runningId) return { ok: false, conversationId: get().selectedConversationId };
-      set({ runningId: "new", runStartedAt: Date.now(), streamingText: "", error: null });
-      let convId = get().selectedConversationId;
+      const currentCid = options?.conversationId ?? get().selectedConversationId;
+      if (!clean && attachments.length === 0) {
+        return { ok: false, conversationId: currentCid };
+      }
+      if (currentCid && get().activeRuns[currentCid]) {
+        return { ok: false, conversationId: currentCid };
+      }
+
+      const { selectedProjectId } = get();
+      const activeProvider = options?.provider ?? get().activeProvider;
+      const activeModel = options?.model ?? get().activeModel;
+      const chatMode = options?.mode ?? get().chatMode;
+      let convId = currentCid;
       const stillViewing = () => get().selectedConversationId === convId;
       const reload = async () => {
-        const id = convId!;
+        if (!convId) return;
         const [detail, conversations] = await Promise.all([
-          api.conversationGet(id),
+          api.conversationGet(convId),
           api.conversationList(get().selectedProjectId),
         ]);
-        // The user may be reading another chat or workspace by now.
-        set({ conversations });
+        if (get().selectedProjectId === selectedProjectId) {
+          set({ conversations });
+        }
         if (stillViewing()) set({ messages: detail.messages, trackedFiles: detail.files });
       };
+
       try {
         convId ??= await createConversation();
-        const { activeProvider, activeModel, chatMode } = get();
+        const display = clean || attachments.map((a) => a.name).join(", ");
+        const liveRun: LiveRunState = {
+          conversationId: convId,
+          provider: activeProvider,
+          model: activeModel,
+          startedAt: Date.now(),
+          streamingParts: [],
+          streamingActivity: null,
+          streamingAttachments: [],
+        };
+
         set((s) => ({
-          runningId: convId,
-          centerView: "chat",
-          // Same rule as the backend, so the title is right while the run is going.
+          error: null,
+          centerView: options?.conversationId ? s.centerView : "chat",
+          activeRuns: { ...s.activeRuns, [convId!]: liveRun },
           conversations: s.conversations.map((c) =>
             c.id === convId && c.title === "New chat"
-              ? { ...c, title: clean.replace(/\s+/g, " ").slice(0, 52) }
+              ? { ...c, title: display.replace(/\s+/g, " ").slice(0, 52) }
               : c,
           ),
-          messages: [
-            ...s.messages,
-            {
-              id: `pending-${Date.now()}`,
-              conversationId: convId!,
-              role: "user",
-              content: clean,
-              provider: activeProvider,
-              model: activeModel,
-              inputTokens: Math.ceil(clean.length / 4),
-              outputTokens: 0,
-              costUsd: 0,
-              createdAt: new Date().toISOString(),
-            },
-          ],
+          messages:
+            s.selectedConversationId === convId
+              ? [
+                  ...s.messages,
+                  {
+                    id: `pending-${Date.now()}`,
+                    conversationId: convId!,
+                    role: "user",
+                    content: display,
+                    provider: activeProvider,
+                    model: activeModel,
+                    inputTokens: Math.ceil(display.length / 4),
+                    outputTokens: 0,
+                    costUsd: 0,
+                    createdAt: new Date().toISOString(),
+                    attachments,
+                  },
+                ]
+              : s.messages,
         }));
 
-        await api.agentSendPrompt({
+        const turnResult = await api.agentSendPrompt({
           conversationId: convId,
           prompt: clean,
           provider: activeProvider,
           model: activeModel,
           executionMode: chatMode,
+          compactAt: get().compactAt,
+          attachmentsList: attachments.length > 0 ? attachments : undefined,
         });
 
         await reload();
+        // The summary lives on the conversation, which compaction may have changed.
+        if (get().selectedProjectId === selectedProjectId) {
+          set({ conversations: await api.conversationList(selectedProjectId) });
+        }
         await get().refreshGitStatus();
         await refreshStatsAndFiles();
         api.providerUsage().then((quotaUsage) => set({ quotaUsage })).catch(() => {});
-        return { ok: true, conversationId: convId };
+        return {
+          ok: true,
+          conversationId: convId,
+          reply: turnResult.assistantMessage.content,
+          cancelled: turnResult.cancelled,
+        };
       } catch (e) {
         set({ error: errorMessage(e) });
         if (convId) await reload().catch(() => {});
         return { ok: false, conversationId: convId };
       } finally {
-        set({ runningId: null, streamingText: "" });
+        if (convId) {
+          set((s) => {
+            const next = { ...s.activeRuns };
+            delete next[convId!];
+            return { activeRuns: next };
+          });
+        }
       }
     },
 
-    cancelRun: async () => {
-      const id = get().runningId;
-      if (id && id !== "new") await api.agentRunCancel(id).catch(() => {});
+    cancelRun: async (conversationId) => {
+      const id = conversationId ?? get().selectedConversationId;
+      if (id) await api.agentRunCancel(id).catch(() => {});
     },
 
     trackFile: (relPath, action = "referenced") =>
@@ -554,7 +1082,9 @@ export const useStore = create<State>((set, get) => {
       guard(async () => {
         const pid = get().selectedProjectId;
         if (!pid) return;
-        const preview = await api.projectReadFile(pid, relPath);
+        const preview = /\.(png|jpe?g|gif|webp|bmp|svg|ico|avif)$/i.test(relPath)
+          ? { relPath, content: "", sizeBytes: 0, truncated: false, image: await tools.image(pid, relPath) }
+          : await api.projectReadFile(pid, relPath);
         set({ previewFile: preview });
       }),
 
@@ -606,6 +1136,92 @@ export const useStore = create<State>((set, get) => {
         const report = await api.mcpSyncToClis(scope, get().selectedProjectId, targets);
         set({
           notice: `Synced Unified MCP to ${report.length} ${scope} CLI config(s).`,
+        });
+      }),
+
+    refreshSkills: () =>
+      guard(async () => {
+        const pid = get().selectedProjectId;
+        const [skills, skillDirs, discoveredSkills] = await Promise.all([
+          api.skillList(pid),
+          api.skillDirList(pid),
+          api.skillDiscover(pid),
+        ]);
+        set({ skills, skillDirs, discoveredSkills });
+        await refreshStatsAndFiles();
+      }),
+
+    upsertSkill: (input) =>
+      guard(async () => {
+        await api.skillUpsert(input);
+        await get().refreshSkills();
+        set({ notice: `Saved skill "${input.name}".` });
+      }),
+
+    toggleSkill: (id, enabled) =>
+      guard(async () => {
+        await api.skillSetEnabled(id, enabled);
+        const skills = await api.skillList(get().selectedProjectId);
+        set({ skills });
+        await refreshStatsAndFiles();
+      }),
+
+    setSkillTargets: (id, targets) =>
+      guard(async () => {
+        await api.skillSetTargets(id, targets);
+        const skills = await api.skillList(get().selectedProjectId);
+        set({ skills });
+      }),
+
+    removeSkill: (id) =>
+      guard(async () => {
+        await api.skillRemove(id);
+        const skills = await api.skillList(get().selectedProjectId);
+        set({ skills });
+        await refreshStatsAndFiles();
+      }),
+
+    importDiscoveredSkills: (items, scope = "global") =>
+      guard(async () => {
+        const imported = await api.skillImport(items, scope, scope === "project" ? get().selectedProjectId : null);
+        await get().refreshSkills();
+        set({ notice: `Imported ${imported.length} skill(s) into Unified Skills.` });
+      }),
+
+    importSkillFromPath: (path, scope = "global") =>
+      guard(async () => {
+        const imported = await api.skillImportPath(
+          path,
+          scope,
+          scope === "project" ? get().selectedProjectId : null,
+        );
+        await get().refreshSkills();
+        set({ notice: `Imported ${imported.length} custom skill(s) from disk.` });
+      }),
+
+    addSkillDir: (path, label, scope = "global") =>
+      guard(async () => {
+        const dir = await api.skillDirAdd({
+          path,
+          label,
+          scope,
+          projectId: scope === "project" ? get().selectedProjectId : null,
+        });
+        await get().refreshSkills();
+        set({ notice: `Added custom skills folder "${dir.label}".` });
+      }),
+
+    removeSkillDir: (id) =>
+      guard(async () => {
+        await api.skillDirRemove(id);
+        await get().refreshSkills();
+      }),
+
+    syncSkillsToClis: (scope, targets) =>
+      guard(async () => {
+        const report = await api.skillSyncToClis(scope, get().selectedProjectId, targets);
+        set({
+          notice: `Exported Unified Skills to ${report.length} ${scope} CLI folder(s).`,
         });
       }),
   };

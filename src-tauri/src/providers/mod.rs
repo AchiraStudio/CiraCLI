@@ -1,2 +1,10 @@
+pub mod api;
 pub mod commands;
+pub mod context;
+pub mod custom;
 pub mod discovery;
+pub mod info;
+pub mod run;
+pub mod runs_repo;
+pub mod slots;
+pub mod timeline;

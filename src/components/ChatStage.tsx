@@ -1,25 +1,43 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, memo, ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowDown,
   Bug,
+  Check,
   FolderGit2,
   FolderPlus,
   GitBranch,
+  GitFork,
   GitCompare,
+  Layers,
   Lightbulb,
   Map,
   MessageSquare,
   PenLine,
   Plus,
+  RefreshCw,
+  RotateCcw,
   Scale,
+  Trash2,
+  Copy,
 } from "lucide-react";
-import { ChatMessage } from "../api";
-import { useStore } from "../store";
+import {
+  api,
+  Attachment,
+  ChatMessage,
+  Conversation,
+  errorMessage,
+  Part,
+  TaskDiff,
+} from "../api";
+import { usePick } from "../store";
 import { providerLabel } from "../labels";
 import { rise, softSpring, spring } from "../ui/motion";
+import AttachmentStrip from "./AttachmentStrip";
 import Composer from "./Composer";
-import Markdown, { CopyButton } from "./Markdown";
+import Markdown from "./Markdown";
+import Timeline from "./Timeline";
+import ContextModal from "./ContextModal";
 
 const PROJECT_STARTERS = [
   { Icon: Map, title: "Map the codebase", prompt: "Explain how this project is organised and where to start reading." },
@@ -33,91 +51,338 @@ const GENERAL_STARTERS = [
   { Icon: PenLine, title: "Draft some text", prompt: "Help me write " },
 ];
 
-function Message({ message }: { message: ChatMessage }) {
-  const mine = message.role === "user";
-  const tokens = message.inputTokens + message.outputTokens;
+/** "4 minutes ago" under a message. */
+function ago(iso: string) {
+  const at = new Date(iso.includes("T") ? iso : `${iso.replace(" ", "T")}Z`).getTime();
+  if (Number.isNaN(at)) return "";
+  const seconds = Math.round((at - Date.now()) / 1000);
+  const format = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+  if (seconds > -45) return "just now";
+  if (seconds > -3600) return format.format(Math.round(seconds / 60), "minute");
+  if (seconds > -86400) return format.format(Math.round(seconds / 3600), "hour");
+  return format.format(Math.round(seconds / 86400), "day");
+}
+
+/** An icon-only action under a message. */
+function Action({
+  label,
+  onClick,
+  disabled,
+  danger,
+  onBlur,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  danger?: boolean;
+  onBlur?: () => void;
+  children: ReactNode;
+}) {
   return (
-    <motion.article
-      className={mine ? "msg user" : "msg assistant"}
-      {...rise}
-      aria-label={mine ? "You" : providerLabel(message.provider)}
+    <button
+      type="button"
+      className={danger ? "msg-action danger" : "msg-action"}
+      title={label}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onClick}
+      onBlur={onBlur}
     >
-      {!mine && (
-        <div className="msg-meta">
-          <span className="msg-author">{providerLabel(message.provider)}</span>
-          {message.model && <span>{message.model}</span>}
-        </div>
-      )}
-      <div className="msg-body">{mine ? message.content : <Markdown text={message.content} />}</div>
-      <div className="msg-tools">
-        <CopyButton label="Copy message" text={() => message.content} />
-        {tokens > 0 && <span title="Estimated unless the CLI reported usage">{tokens} tokens</span>}
-      </div>
-    </motion.article>
+      {children}
+    </button>
   );
 }
 
-function Working({ text, provider, startedAt }: { text: string; provider: string; startedAt: number }) {
+function CopyAction({ text }: { text: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <Action
+      label={done ? "Copied" : "Copy"}
+      onClick={() =>
+        void navigator.clipboard.writeText(text).then(
+          () => {
+            setDone(true);
+            setTimeout(() => setDone(false), 1500);
+          },
+          () => {},
+        )
+      }
+    >
+      {done ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+    </Action>
+  );
+}
+
+// Memoized: streaming must not re-render (and re-parse) every earlier message.
+const Message = memo(function Message({
+  message,
+  busy,
+  onRetry,
+  onRegenerate,
+  onDelete,
+  onFork,
+  onViewChanges,
+}: {
+  message: ChatMessage;
+  busy: boolean;
+  onRetry: (id: string) => void;
+  onRegenerate: (id: string) => void;
+  onDelete: (id: string) => void;
+  onFork: (id: string) => void;
+  onViewChanges?: () => void;
+}) {
+  const [confirmDel, setConfirmDel] = useState(false);
+  const mine = message.role === "user";
+  const tokens = message.inputTokens + message.outputTokens;
+  const attachments = message.attachments ?? [];
+  const pending = message.id.startsWith("pending-");
+  const remove = (
+    <Action
+      label={confirmDel ? "Click again to delete" : "Delete message"}
+      disabled={busy}
+      danger={confirmDel}
+      onClick={() => (confirmDel ? onDelete(message.id) : setConfirmDel(true))}
+      onBlur={() => setConfirmDel(false)}
+    >
+      <Trash2 size={14} aria-hidden="true" />
+    </Action>
+  );
+  const fork = (
+    <Action label="Branch a new chat from here" disabled={busy || pending} onClick={() => onFork(message.id)}>
+      <GitFork size={14} aria-hidden="true" />
+    </Action>
+  );
+
+  if (mine) {
+    return (
+      <motion.article className="msg user" {...rise} aria-label="You">
+        {attachments.length > 0 && <AttachmentStrip attachments={attachments} />}
+        {message.content && <div className="msg-body">{message.content}</div>}
+        <div className="msg-tools">
+          <span>{ago(message.createdAt)}</span>
+          {fork}
+          <Action label="Retry from this message" disabled={busy || pending} onClick={() => onRetry(message.id)}>
+            <RotateCcw size={14} aria-hidden="true" />
+          </Action>
+          <CopyAction text={message.content} />
+          {remove}
+        </div>
+      </motion.article>
+    );
+  }
+
+  const parts = message.parts ?? [];
+  return (
+    <motion.article className="msg assistant" {...rise} aria-label={providerLabel(message.provider)}>
+      {parts.length > 0 ? (
+        <Timeline parts={parts} attachments={attachments} onViewChanges={onViewChanges} />
+      ) : (
+        <div className="msg-body">
+          <Markdown text={message.content} attachments={message.attachments} />
+        </div>
+      )}
+      {attachments.length > 0 && <AttachmentStrip attachments={attachments} gallery />}
+      <div className="msg-tools">
+        <CopyAction text={message.content} />
+        {fork}
+        <Action label="Regenerate this reply" disabled={busy} onClick={() => onRegenerate(message.id)}>
+          <RefreshCw size={14} aria-hidden="true" />
+        </Action>
+        {remove}
+        <span>
+          {providerLabel(message.provider)}
+          {message.model ? ` · ${message.model}` : ""} · {ago(message.createdAt)}
+          {tokens > 0 ? ` · ${tokens.toLocaleString()} tokens` : ""}
+        </span>
+      </div>
+    </motion.article>
+  );
+});
+
+/** `42s`, `3:07`, `1:02:09`: long runs stay readable. */
+function elapsed(seconds: number) {
+  if (seconds < 60) return `${seconds}s`;
+  const two = (n: number) => String(n).padStart(2, "0");
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  return h > 0 ? `${h}:${two(m)}:${two(seconds % 60)}` : `${m}:${two(seconds % 60)}`;
+}
+
+/** Controls for a task chat: what its isolated workspace changed, and what to do with it. */
+function TaskBar({ conversation, busy }: { conversation: Conversation; busy: boolean }) {
+  const { applyTask, discardTask } = usePick("applyTask", "discardTask");
+  const [diff, setDiff] = useState<TaskDiff | null>(null);
+  const [confirm, setConfirm] = useState(false);
+  const [error, setError] = useState("");
+  const isolated = Boolean(conversation.workdir);
+  // A reviewer looks at someone else's workspace, which is not its to merge or delete.
+  const owns = conversation.role !== "review";
+
+  useEffect(() => {
+    setDiff(null);
+    setConfirm(false);
+    setError("");
+  }, [conversation.id, busy]);
+
+  async function toggleDiff() {
+    if (diff) return setDiff(null);
+    try {
+      setDiff(await api.taskDiff(conversation.id));
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  return (
+    <div className="task-bar">
+      <div className="task-bar-row">
+        <span className="tiny-tag accent">{conversation.role} task</span>
+        <span className="muted-note" title={conversation.workdir}>
+          {isolated ? "Isolated workspace (own git worktree)" : "Works in the project folder"}
+        </span>
+        {isolated && (
+          <span className="task-bar-actions">
+            <button type="button" className="chip-btn" onClick={toggleDiff}>
+              <GitCompare size={12} aria-hidden="true" />
+              {diff ? "Hide changes" : "View changes"}
+            </button>
+            {owns && (
+              <>
+                <button type="button" className="chip-btn" disabled={busy} onClick={() => applyTask(conversation.id)}>
+                  <Check size={12} aria-hidden="true" />
+                  Bring into project
+                </button>
+                <button
+                  type="button"
+                  className={confirm ? "chip-btn danger" : "chip-btn"}
+                  disabled={busy}
+                  onClick={() => (confirm ? discardTask(conversation.id) : setConfirm(true))}
+                  onBlur={() => setConfirm(false)}
+                >
+                  <Trash2 size={12} aria-hidden="true" />
+                  {confirm ? "Delete its changes?" : "Discard"}
+                </button>
+              </>
+            )}
+          </span>
+        )}
+      </div>
+      {error && <div className="task-bar-error">{error}</div>}
+      {diff &&
+        (diff.files.length === 0 ? (
+          <div className="muted-note">No changes yet.</div>
+        ) : (
+          <pre className="diff-pre task-diff">
+            {diff.patch.split("\n").map((line, i) => (
+              <div
+                key={i}
+                className={
+                  line.startsWith("+") ? "diff-line add" : line.startsWith("-") ? "diff-line del" : "diff-line"
+                }
+              >
+                {line || " "}
+              </div>
+            ))}
+            {diff.truncated && <div className="diff-line hunk">Diff too long, rest hidden.</div>}
+          </pre>
+        ))}
+    </div>
+  );
+}
+
+/** Shown to someone with nothing to talk to yet. */
+function Setup() {
+  const { providers, bootstrapping, setCenterView, refreshProviders, refreshingProviders } = usePick(
+    "providers",
+    "bootstrapping",
+    "setCenterView",
+    "refreshProviders",
+    "refreshingProviders",
+  );
+  if (bootstrapping || providers.some((p) => p.installed)) return null;
+  return (
+    <div className="setup-card">
+      <p>
+        No agent is available yet. Install Claude Code, Antigravity, Codex, Gemini CLI or OpenCode and sign in to it,
+        or add your own API key.
+      </p>
+      <div>
+        <button type="button" className="btn-primary" onClick={() => setCenterView("models")}>
+          Add an API key
+        </button>
+        <button type="button" className="btn-ghost" onClick={refreshProviders} disabled={refreshingProviders}>
+          {refreshingProviders ? "Looking..." : "Detect again"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Working({
+  parts,
+  activity,
+  attachments,
+  provider,
+  startedAt,
+}: {
+  parts: Part[];
+  activity: string | null;
+  attachments: Attachment[];
+  provider: string;
+  startedAt: number;
+}) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
+  const status = activity === "thinking" ? "thinking" : activity ? activity : "working";
   return (
-    <motion.article className="msg assistant" {...rise}>
-      <div className="msg-meta">
-        <span className="msg-author">{providerLabel(provider)}</span>
+    <motion.article className="msg assistant" {...rise} aria-label={providerLabel(provider)}>
+      <Timeline parts={parts} attachments={attachments} live />
+      {attachments.length > 0 && <AttachmentStrip attachments={attachments} gallery />}
+      <div className="working-line">
         <span className="typing" aria-hidden="true">
           <i />
           <i />
           <i />
         </span>
-        <span role="status">working</span>
-        <span aria-hidden="true">{Math.max(0, Math.round((now - startedAt) / 1000))}s</span>
+        <span role="status" className="working-status">
+          {providerLabel(provider)} · {status}
+        </span>
+        <span aria-hidden="true">{elapsed(Math.max(0, Math.round((now - startedAt) / 1000)))}</span>
       </div>
-      {text && (
-        <div className="msg-body">
-          <Markdown text={text} />
-        </div>
-      )}
     </motion.article>
   );
 }
 
 export default function ChatStage() {
-  const {
-    bootstrapping,
-    projects,
-    selectedProjectId,
-    projectStats,
-    gitChanges,
-    conversations,
-    selectedConversationId,
-    messages,
-    activeProvider,
-    runningId,
-    runStartedAt,
-    streamingText,
-    sendPrompt,
-    newChat,
-    selectProject,
-    openFolder,
-    setPalette,
-  } = useStore();
+  const { bootstrapping, projects, selectedProjectId, projectStats, gitChanges, conversations, selectedConversationId, messages, activeRuns, leftOpen, sendPrompt, retryMessage, regenerateMessage, deleteMessage, forkChat, newChat, selectProject, openFolder, openChangeReview, setPalette } = usePick("bootstrapping", "projects", "selectedProjectId", "projectStats", "gitChanges", "conversations", "selectedConversationId", "messages", "activeRuns", "leftOpen", "sendPrompt", "retryMessage", "regenerateMessage", "deleteMessage", "forkChat", "newChat", "selectProject", "openFolder", "openChangeReview", "setPalette");
 
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [pendingFiles, setPendingFiles] = useState<Record<string, Attachment[]>>({});
   const [atBottom, setAtBottom] = useState(true);
+  const [contextOpen, setContextOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const project = projects.find((p) => p.id === selectedProjectId);
   const conversation = conversations.find((c) => c.id === selectedConversationId);
-  const working = runningId !== null && (runningId === "new" || runningId === selectedConversationId);
+  const liveRun = selectedConversationId ? activeRuns[selectedConversationId] : undefined;
+  const working = Boolean(liveRun);
   const empty = messages.length === 0 && !working;
+  // Stable, so memoized messages are not re-rendered by it.
+  const viewChanges = useCallback(() => openChangeReview(null), [openChangeReview]);
 
   // Each chat (and each workspace's blank chat) keeps its own unsent text.
   const draftKey = selectedConversationId ?? `new:${selectedProjectId ?? "general"}`;
   const draft = drafts[draftKey] ?? "";
+  const attachments = pendingFiles[draftKey] ?? [];
   const setDraft = (next: string) => setDrafts((d) => ({ ...d, [draftKey]: next }));
+  const addAttachments = (items: Attachment[]) =>
+    setPendingFiles((p) => ({ ...p, [draftKey]: [...(p[draftKey] ?? []), ...items] }));
+  const removeAttachment = (path: string) =>
+    setPendingFiles((p) => ({ ...p, [draftKey]: (p[draftKey] ?? []).filter((a) => a.path !== path) }));
 
   const toBottom = (behavior: ScrollBehavior) => {
     const el = scrollRef.current;
@@ -129,19 +394,30 @@ export default function ChatStage() {
     toBottom("instant");
   }, [selectedConversationId]);
 
-  // Follow new output only while the reader is already at the end.
-  useEffect(() => {
-    if (atBottom) toBottom("smooth");
-  }, [messages.length, working, streamingText]);
+  // Follow new output only while the reader is already at the end. Jumping, not
+  // animating, while streaming: a smooth scroll lags and reads as "scrolled up".
+  useLayoutEffect(() => {
+    if (atBottom) toBottom(working ? "instant" : "smooth");
+  }, [
+    messages.length,
+    working,
+    liveRun?.streamingParts,
+    liveRun?.streamingAttachments.length,
+  ]);
 
   async function submit() {
     const text = draft;
+    const atts = attachments;
     setDraft("");
+    setPendingFiles((p) => ({ ...p, [draftKey]: [] }));
     setAtBottom(true);
-    const { ok, conversationId } = await sendPrompt(text);
+    const { ok, conversationId } = await sendPrompt(text, atts);
     // A first message creates the chat, so give the text back under its new id.
     const key = conversationId ?? draftKey;
-    if (!ok) setDrafts((d) => ({ ...d, [key]: d[key] || text }));
+    if (!ok) {
+      setDrafts((d) => ({ ...d, [key]: d[key] || text }));
+      if (atts.length > 0) setPendingFiles((p) => ({ ...p, [key]: p[key]?.length ? p[key] : atts }));
+    }
   }
 
   const starters = project ? PROJECT_STARTERS : GENERAL_STARTERS;
@@ -165,6 +441,19 @@ export default function ChatStage() {
                     <span>{projectStats.gitBranch}</span>
                   </>
                 )}
+                {gitChanges.length > 0 && (
+                  <button
+                    type="button"
+                    className="uncommitted-pill"
+                    onClick={() => openChangeReview(null)}
+                    title="Inspect diffs, checkpoints, and commit changes"
+                  >
+                    <GitCompare size={11} aria-hidden="true" />
+                    <span>
+                      {gitChanges.length} uncommitted {gitChanges.length === 1 ? "file" : "files"}
+                    </span>
+                  </button>
+                )}
               </>
             ) : (
               <>
@@ -174,11 +463,25 @@ export default function ChatStage() {
             )}
           </p>
         </div>
-        <button type="button" className="btn-ghost" onClick={newChat} title="New chat (Ctrl+N)">
-          <Plus size={14} aria-hidden="true" />
-          <span>New chat</span>
+        <button
+          type="button"
+          className="btn-ghost"
+          onClick={() => setContextOpen(true)}
+          title="See and control what is sent with your message"
+        >
+          <Layers size={14} aria-hidden="true" />
+          <span>Context</span>
         </button>
+        <ContextModal open={contextOpen} onClose={() => setContextOpen(false)} />
+        {!leftOpen && (
+          <button type="button" className="btn-ghost" onClick={newChat} title="New chat (Ctrl+N)">
+            <Plus size={14} aria-hidden="true" />
+            <span>New chat</span>
+          </button>
+        )}
       </header>
+
+      {conversation?.role && <TaskBar conversation={conversation} busy={working} />}
 
       {empty ? (
         <div className="chat-hero">
@@ -194,14 +497,28 @@ export default function ChatStage() {
                 )}
               </h2>
               <p className="hero-sub">
-                {bootstrapping
-                  ? "Loading your workspace..."
-                  : project
-                    ? gitChanges.length > 0
-                      ? `${gitChanges.length} uncommitted ${gitChanges.length === 1 ? "file" : "files"} waiting for review.`
-                      : "The agent can read this folder and work in it."
-                    : "Nothing here touches your projects."}
+                {bootstrapping ? (
+                  "Loading your workspace..."
+                ) : project ? (
+                  gitChanges.length > 0 ? (
+                    <button
+                      type="button"
+                      className="hero-review-link"
+                      onClick={() => openChangeReview(null)}
+                    >
+                      <GitCompare size={13} aria-hidden="true" />
+                      <span>
+                        {gitChanges.length} uncommitted {gitChanges.length === 1 ? "file" : "files"} waiting for review
+                      </span>
+                    </button>
+                  ) : (
+                    "The agent can read this folder and work in it."
+                  )
+                ) : (
+                  "Nothing here touches your projects."
+                )}
               </p>
+              <Setup />
             </motion.div>
           </AnimatePresence>
         </div>
@@ -222,10 +539,32 @@ export default function ChatStage() {
                     Switched to {providerLabel(m.provider)}. It gets the recent messages as context.
                   </div>
                 )}
-                <Message message={m} />
+                <Message
+                  message={m}
+                  busy={working}
+                  onRetry={retryMessage}
+                  onRegenerate={regenerateMessage}
+                  onDelete={deleteMessage}
+                  onFork={forkChat}
+                  onViewChanges={project ? viewChanges : undefined}
+                />
+                {conversation?.summaryUpto === m.id && (
+                  <details className="compacted">
+                    <summary>Messages above were compacted to save context</summary>
+                    <Markdown text={conversation.summary} />
+                  </details>
+                )}
               </Fragment>
             ))}
-            {working && <Working text={streamingText} provider={activeProvider} startedAt={runStartedAt} />}
+            {liveRun && (
+              <Working
+                parts={liveRun.streamingParts}
+                activity={liveRun.streamingActivity}
+                attachments={liveRun.streamingAttachments}
+                provider={liveRun.provider}
+                startedAt={liveRun.startedAt}
+              />
+            )}
           </div>
         </div>
       )}
@@ -236,18 +575,26 @@ export default function ChatStage() {
             <motion.button
               type="button"
               className="jump-btn"
+              aria-label="Jump to the latest message"
+              title="Jump to the latest message"
               onClick={() => toBottom("smooth")}
               initial={{ opacity: 0, y: 10, x: "-50%" }}
               animate={{ opacity: 1, y: 0, x: "-50%" }}
               exit={{ opacity: 0, y: 8, x: "-50%" }}
               transition={spring}
             >
-              <ArrowDown size={13} aria-hidden="true" />
-              Latest
+              <ArrowDown size={16} aria-hidden="true" />
             </motion.button>
           )}
         </AnimatePresence>
-        <Composer draft={draft} setDraft={setDraft} onSubmit={submit} />
+        <Composer
+          draft={draft}
+          setDraft={setDraft}
+          attachments={attachments}
+          addAttachments={addAttachments}
+          removeAttachment={removeAttachment}
+          onSubmit={submit}
+        />
       </motion.div>
 
       {empty && (

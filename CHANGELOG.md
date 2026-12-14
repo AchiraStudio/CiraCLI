@@ -1,0 +1,44 @@
+# Changelog
+
+## 0.1.2 - 2026-12-14
+
+### New
+
+- **Automatic updates.** CiraCLI checks for new versions, downloads them in the background and asks once before restarting.
+- **Auto-compact.** Long chats are summarized as they near a size limit (400k tokens by default), for every agent and API model. Nothing is removed from the chat.
+- **Code map.** A built-in map of each project: files, names, subsystems and links. It updates as files change and is shared with every run.
+- **Agent tasks.** Research, implement and review tasks that run in the background, optionally in their own git worktree, with a diff to review before applying.
+- **Task board.** Plan a goal, approve the tasks, run them in order of their dependencies, have a second agent review, then accept, revise or reject.
+- **Context controls.** See what is sent, pin files, exclude paths, switch layers off and correct the summary.
+- **Git tools.** Staging, branches, pull and push, full-text search, and your build and test commands.
+- **Settings.** Run limits and time limits, refused permission rules, backup and restore, an activity log and custom CLIs.
+- **API endpoints.** Use your own OpenAI-compatible or Anthropic key for chat. Keys are stored in Windows Credential Manager.
+- **MCP health.** Check a server's connection, see its tools and log, and block individual tools in Claude Code runs.
+- **Attachments.** Images, screen snips, links and files in; images the agent produces out.
+- **Model picker.** A compact list of models, with effort levels behind the arrow on each.
+
+### Better
+
+- Replies use the full width of the panel, so wide tables stay readable.
+- Chats read like a document: the reply as plain text, with tool steps folded into short lines you can open.
+- Chats can be forked from any message. Runs can be queued, retried and stopped all at once.
+- Terminals gained find, copy, paste and clear.
+- MCP secrets are kept in Windows Credential Manager, and server resources are listed.
+- Claude Code usage is read from the CLI itself, and every usage bar names its window and reset time.
+- Long replies stay scrolled to the newest text and no longer redraw the whole chat.
+- Skills installed for any project are found.
+- Calmer, compact sidebars: one line per chat and project, sections closed until wanted, empty sections hidden.
+
+### Fixed
+
+- A run stopped or interrupted keeps the text that had already arrived.
+- Claude Code replies no longer wait half a minute on MCP servers that cannot start, or on the CLI shutting down.
+- Each agent remembers its chosen model across new chats and restarts.
+- Antigravity runs no longer fail on long chats.
+- Claude Code can edit files in Accept Edits mode and streams its output.
+- Syncing MCP servers never overwrites entries already in a CLI's configuration.
+- CLIs are detected from the Windows registry and common install folders.
+
+## 0.1.1
+
+- Project chats and general chats, new motion and theme.

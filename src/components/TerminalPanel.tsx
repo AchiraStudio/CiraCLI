@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Plus, TerminalSquare, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ClipboardPaste, Copy, Eraser, Plus, Search, TerminalSquare, X } from "lucide-react";
 import { api, errorMessage, TerminalInfo } from "../api";
 import { listItem, spring } from "../ui/motion";
-import TerminalView from "./TerminalView";
+import TerminalView, { findInTerminal, pasteInto, terminals } from "./TerminalView";
 
 export default function TerminalPanel({ projectId }: { projectId: string | null }) {
   const [tabs, setTabs] = useState<TerminalInfo[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [exited, setExited] = useState<Record<string, number | null>>({});
   const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState(true);
 
   // Recover sessions that are still alive in the backend (e.g. after a UI reload).
   useEffect(() => {
@@ -47,6 +49,18 @@ export default function TerminalPanel({ projectId }: { projectId: string | null 
     });
   }
 
+  const current = () => (active ? terminals.get(active) : undefined);
+
+  function find(backwards: boolean) {
+    const term = current();
+    if (term) setFound(findInTerminal(term, query, backwards));
+  }
+
+  function copy() {
+    const selection = current()?.getSelection();
+    if (selection) void navigator.clipboard.writeText(selection);
+  }
+
   return (
     <div className="terminals">
       <div className="tabs">
@@ -67,6 +81,52 @@ export default function TerminalPanel({ projectId }: { projectId: string | null 
         <button type="button" className="icon-btn" aria-label="New terminal" title="New terminal" onClick={newTab}>
           <Plus size={14} aria-hidden="true" />
         </button>
+        {tabs.length > 0 && (
+          <div className="term-tools">
+            <form
+              className={found ? "term-find" : "term-find missing"}
+              onSubmit={(e) => {
+                e.preventDefault();
+                find(true);
+              }}
+            >
+              <Search size={12} aria-hidden="true" />
+              <input
+                value={query}
+                placeholder="Find in output"
+                aria-label="Find in output"
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setFound(true);
+                }}
+              />
+              <button type="button" className="mini-icon" aria-label="Previous match" onClick={() => find(true)}>
+                <ArrowUp size={12} aria-hidden="true" />
+              </button>
+              <button type="button" className="mini-icon" aria-label="Next match" onClick={() => find(false)}>
+                <ArrowDown size={12} aria-hidden="true" />
+              </button>
+            </form>
+            <button type="button" className="icon-btn" aria-label="Copy selection" title="Copy (Ctrl+Shift+C)" onClick={copy}>
+              <Copy size={13} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Paste"
+              title="Paste (Ctrl+Shift+V)"
+              onClick={() => {
+                const term = current();
+                if (term) void pasteInto(term).catch((e) => setError(errorMessage(e)));
+              }}
+            >
+              <ClipboardPaste size={13} aria-hidden="true" />
+            </button>
+            <button type="button" className="icon-btn" aria-label="Clear" title="Clear" onClick={() => current()?.clear()}>
+              <Eraser size={13} aria-hidden="true" />
+            </button>
+          </div>
+        )}
       </div>
       {error && (
         <div className="term-error" role="alert">

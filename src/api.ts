@@ -28,6 +28,8 @@ export interface FilePreview {
   content: string;
   sizeBytes: number;
   truncated: boolean;
+  /** Set for pictures, which have no text to show. */
+  image?: string;
 }
 
 export interface ProjectStats {
@@ -40,6 +42,53 @@ export interface ProjectStats {
 export interface GitChangeItem {
   relPath: string;
   status: "created" | "modified" | "deleted" | string;
+  /** Already in the index, so a commit would take it. */
+  staged: boolean;
+}
+
+export interface GitCheckpoint {
+  refName: string;
+  label: string;
+  commit: string;
+  createdAt: string;
+}
+
+export interface ProjectKnowledge {
+  id: string;
+  projectId: string;
+  kind: "architecture" | "decision" | "convention" | "note" | string;
+  title: string;
+  content: string;
+  pinned: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectKnowledgeInput {
+  id?: string;
+  projectId: string;
+  kind?: string;
+  title: string;
+  content: string;
+  pinned?: boolean;
+}
+
+export interface AgentRun {
+  id: string;
+  conversationId: string;
+  projectId: string | null;
+  provider: string;
+  model: string;
+  mode: string;
+  promptPreview: string;
+  status: "running" | "completed" | "failed" | "cancelled" | "interrupted" | string;
+  startedAt: string;
+  finishedAt: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  filesChanged: string[];
+  errorMessage: string;
 }
 
 export interface Conversation {
@@ -55,6 +104,17 @@ export interface Conversation {
   messageCount: number;
   totalTokens: number;
   archived: boolean;
+  summary: string;
+  summaryUpto: string;
+  role: string;
+  workdir: string;
+}
+
+export interface Attachment {
+  path: string;
+  name: string;
+  kind: string;
+  size: number;
 }
 
 export interface ChatMessage {
@@ -68,7 +128,27 @@ export interface ChatMessage {
   outputTokens: number;
   costUsd: number;
   createdAt: string;
+  attachments?: Attachment[];
+  /** Text and tool steps in order; empty when the reply is text alone. */
+  parts?: Part[];
 }
+
+export interface Step {
+  id: string;
+  tool: string;
+  kind: string;
+  title: string;
+  detail: string;
+  path: string;
+  output: string;
+  added: number;
+  removed: number;
+  done: boolean;
+  failed: boolean;
+  images?: string[];
+}
+
+export type Part = { type: "text"; text: string } | ({ type: "step" } & Step);
 
 export interface TrackedFile {
   id: string;
@@ -86,13 +166,33 @@ export interface ConversationDetail {
   files: TrackedFile[];
 }
 
+export interface ContextSourceItem {
+  label: string;
+  kind: string;
+  tokens: number;
+  detail: string;
+}
+
 export interface ContextBreakdown {
   usedTokens: number;
   limitTokens: number;
   systemTokens: number;
+  knowledgeTokens: number;
+  skillsTokens: number;
   historyTokens: number;
   mcpTokens: number;
   filesTokens: number;
+  reportedInputTokens: number;
+  isEstimated: boolean;
+  sources: ContextSourceItem[];
+}
+
+export interface ProviderUsageStat {
+  provider: string;
+  messages: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
 }
 
 export interface WorkspaceStats {
@@ -104,6 +204,7 @@ export interface WorkspaceStats {
   trackedFilesCount: number;
   activeMcpCount: number;
   context: ContextBreakdown;
+  byProvider?: ProviderUsageStat[];
 }
 
 export interface McpServer {
@@ -119,8 +220,65 @@ export interface McpServer {
   sourceCli: string;
   description: string;
   toolsCount: number;
+  blockedTools: string[];
+  lastCheck: McpCheck | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface McpCheck {
+  ok: boolean;
+  serverInfo: string;
+  tools: { name: string; description: string }[];
+  resources: string[];
+  error: string;
+  log: string;
+  checkedAt: string;
+  lastOkAt: string | null;
+  elapsedMs: number;
+}
+
+export interface ApiEndpoint {
+  id: string;
+  name: string;
+  kind: "openai" | "anthropic" | string;
+  baseUrl: string;
+  models: string[];
+  hasKey: boolean;
+  options: EndpointOptions;
+  headerNames: string[];
+}
+
+export interface EndpointOptions {
+  maxTokens: number | null;
+  temperature: number | null;
+  effort: string | null;
+  timeoutSecs: number | null;
+}
+
+export interface TaskDiff {
+  files: string[];
+  patch: string;
+  truncated: boolean;
+}
+
+export interface ProjectGraph {
+  files: {
+    path: string;
+    language: string;
+    lines: number;
+    symbols: { name: string; kind: string; line: number }[];
+    notes: { tag: string; text: string; line: number }[];
+    community: number;
+    degree: number;
+  }[];
+  edges: { from: number; to: number; kind: string; confidence: string }[];
+  communities: { id: number; name: string; size: number; files: number[] }[];
+  hubs: number[];
+  godSymbols: { name: string; file: number; referencedBy: number }[];
+  surprises: number[];
+  truncated: boolean;
+  builtAt: string;
 }
 
 export interface McpUpsertInput {
@@ -155,6 +313,84 @@ export interface SyncReportItem {
   serverCount: number;
 }
 
+export interface McpSyncPreviewItem {
+  target: string;
+  path: string;
+  fileExists: boolean;
+  serversToWrite: string[];
+  conflicts: string[];
+  note: string;
+}
+
+export interface Skill {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  tags: string[];
+  category: string;
+  version: string;
+  scope: "global" | "project" | string;
+  projectId: string | null;
+  sourceCli: string;
+  sourcePath: string;
+  enabled: boolean;
+  targets: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SkillUpsertInput {
+  id?: string;
+  name: string;
+  description?: string;
+  instructions?: string;
+  tags?: string[];
+  category?: string;
+  version?: string;
+  scope?: string;
+  projectId?: string | null;
+  sourceCli?: string;
+  sourcePath?: string;
+  enabled?: boolean;
+  targets?: string[];
+}
+
+export interface SkillDirectory {
+  id: string;
+  path: string;
+  label: string;
+  scope: "global" | "project" | string;
+  projectId: string | null;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface DiscoveredSkill {
+  name: string;
+  description: string;
+  instructions: string;
+  tags: string[];
+  category: string;
+  version: string;
+  sourceCli: string;
+  sourcePath: string;
+  supportingFiles?: string[];
+}
+
+export interface SkillSyncReportItem {
+  target: string;
+  path: string;
+  skillCount: number;
+}
+
+export interface SkillSyncPreviewItem {
+  target: string;
+  path: string;
+  skillNames: string[];
+  existingCount: number;
+}
+
 export interface ModelOption {
   id: string;
   label: string;
@@ -177,6 +413,7 @@ export interface ProviderStatus {
 }
 
 export interface QuotaUsageItem {
+  provider: string;
   group: string;
   window: string;
   remainingPct: number;
@@ -186,6 +423,16 @@ export interface QuotaUsageItem {
 export interface AgentChunkEvent {
   conversationId: string;
   chunk: string;
+}
+
+export interface AgentActivityEvent {
+  conversationId: string;
+  step: Step;
+}
+
+export interface AgentMediaEvent {
+  conversationId: string;
+  attachment: Attachment;
 }
 
 export interface PromptTurnResult {
@@ -234,7 +481,27 @@ export const api = {
     invoke<FilePreview>("project_read_file", { id, rel }),
   projectStats: (id: string) => invoke<ProjectStats>("project_stats", { id }),
   projectGitStatus: (id: string) => invoke<GitChangeItem[]>("project_git_status", { id }),
+  projectGitDiff: (id: string, rel?: string | null) =>
+    invoke<string>("project_git_diff", { id, rel: rel ?? null }),
+  projectGitCommit: (id: string, message: string) =>
+    invoke<string>("project_git_commit", { id, message }),
+  projectGitCheckpointList: (id: string) =>
+    invoke<GitCheckpoint[]>("project_git_checkpoint_list", { id }),
+  projectGitCheckpointCreate: (id: string, label: string) =>
+    invoke<GitCheckpoint>("project_git_checkpoint_create", { id, label }),
+  projectGitCheckpointRestore: (id: string, refName: string) =>
+    invoke<string>("project_git_checkpoint_restore", { id, refName }),
+  projectGitDiscardFile: (id: string, rel: string) =>
+    invoke<void>("project_git_discard_file", { id, rel }),
+  projectKnowledgeList: (projectId: string) =>
+    invoke<ProjectKnowledge[]>("project_knowledge_list", { projectId }),
+  projectKnowledgeUpsert: (input: ProjectKnowledgeInput) =>
+    invoke<ProjectKnowledge>("project_knowledge_upsert", { input }),
+  projectKnowledgeRemove: (id: string) =>
+    invoke<void>("project_knowledge_remove", { id }),
 
+  conversationFork: (conversationId: string, messageId?: string) =>
+    invoke<Conversation>("conversation_fork", { conversationId, messageId: messageId ?? null }),
   conversationList: (projectId: string | null) =>
     invoke<Conversation[]>("conversation_list", { projectId }),
   conversationCreate: (params: {
@@ -251,6 +518,13 @@ export const api = {
     patch: Partial<Pick<Conversation, "title" | "provider" | "model" | "mode" | "contextLimit" | "archived">>,
   ) => invoke<Conversation>("conversation_update", { id, patch }),
   conversationDelete: (id: string) => invoke<void>("conversation_delete", { id }),
+  conversationDeleteMessage: (id: string) => invoke<void>("conversation_delete_message", { id }),
+  conversationTruncateFrom: (conversationId: string, messageId: string, keepAttachments?: boolean) =>
+    invoke<void>("conversation_truncate_from", {
+      conversationId,
+      messageId,
+      keepAttachments: keepAttachments ?? false,
+    }),
   conversationTrackFile: (params: {
     conversationId: string;
     projectId: string | null;
@@ -270,14 +544,82 @@ export const api = {
   mcpSetTargets: (id: string, targets: string[]) =>
     invoke<McpServer>("mcp_set_targets", { id, targets }),
   mcpRemove: (id: string) => invoke<void>("mcp_remove", { id }),
-  mcpDiscover: (projectId: string | null) =>
-    invoke<DiscoveredMcp[]>("mcp_discover", { projectId }),
+  mcpDiscover: (projectId: string | null, askClis = false) =>
+    invoke<DiscoveredMcp[]>("mcp_discover", { projectId, askClis }),
+  mcpCheck: (id: string, projectId: string | null) => invoke<McpServer>("mcp_check", { id, projectId }),
+  mcpSetBlockedTools: (id: string, tools: string[]) =>
+    invoke<McpServer>("mcp_set_blocked_tools", { id, tools }),
+
+  conversationCompact: (conversationId: string, provider: string, model: string) =>
+    invoke<boolean>("conversation_compact", { conversationId, provider, model }),
+
+  taskCreate: (params: {
+    includeUncommitted?: boolean;
+    projectId: string;
+    title: string;
+    role: string;
+    isolated: boolean;
+    provider: string;
+    model: string;
+  }) => invoke<Conversation>("task_create", params),
+  taskDiff: (conversationId: string) => invoke<TaskDiff>("task_diff", { conversationId }),
+  taskApply: (conversationId: string) => invoke<number>("task_apply", { conversationId }),
+  taskDiscard: (conversationId: string) => invoke<void>("task_discard", { conversationId }),
+
+  apiEndpointList: () => invoke<ApiEndpoint[]>("api_endpoint_list"),
+  apiEndpointSave: (input: {
+    id?: string;
+    name: string;
+    kind: string;
+    baseUrl: string;
+    models: string[];
+    apiKey?: string;
+    options?: EndpointOptions;
+    /** Left out keeps the stored headers; an empty object removes them. */
+    headers?: Record<string, string>;
+  }) => invoke<ApiEndpoint[]>("api_endpoint_save", { input }),
+  apiEndpointRemove: (id: string) => invoke<ApiEndpoint[]>("api_endpoint_remove", { id }),
+  apiEndpointModels: (id: string) => invoke<string[]>("api_endpoint_models", { id }),
+
+  graphWatch: (projectId: string | null) => invoke<void>("graph_watch", { projectId }),
+  graphGet: (projectId: string) => invoke<ProjectGraph | null>("graph_get", { projectId }),
+  graphRebuild: () => invoke<void>("graph_rebuild"),
+  graphReport: (projectId: string) => invoke<string>("graph_report", { projectId }),
   mcpImport: (items: DiscoveredMcp[]) => invoke<McpServer[]>("mcp_import", { items }),
+  mcpSyncPreview: (scope: "project" | "global", projectId: string | null, targets: string[]) =>
+    invoke<McpSyncPreviewItem[]>("mcp_sync_preview", { scope, projectId, targets }),
   mcpSyncToClis: (scope: "project" | "global", projectId: string | null, targets: string[]) =>
     invoke<SyncReportItem[]>("mcp_sync_to_clis", { scope, projectId, targets }),
   mcpLaunchConfigs: () => invoke<SyncReportItem[]>("mcp_launch_configs"),
 
-  providerDetect: () => invoke<ProviderStatus[]>("provider_detect"),
+  skillList: (projectId: string | null) => invoke<Skill[]>("skill_list", { projectId }),
+  skillUpsert: (input: SkillUpsertInput) => invoke<Skill>("skill_upsert", { input }),
+  skillSetEnabled: (id: string, enabled: boolean) =>
+    invoke<Skill>("skill_set_enabled", { id, enabled }),
+  skillSetTargets: (id: string, targets: string[]) =>
+    invoke<Skill>("skill_set_targets", { id, targets }),
+  skillRemove: (id: string) => invoke<void>("skill_remove", { id }),
+  skillDirList: (projectId: string | null) =>
+    invoke<SkillDirectory[]>("skill_dir_list", { projectId }),
+  skillDirAdd: (params: {
+    path: string;
+    label?: string;
+    scope?: "global" | "project";
+    projectId?: string | null;
+  }) => invoke<SkillDirectory>("skill_dir_add", params),
+  skillDirRemove: (id: string) => invoke<void>("skill_dir_remove", { id }),
+  skillDiscover: (projectId: string | null) =>
+    invoke<DiscoveredSkill[]>("skill_discover", { projectId }),
+  skillImport: (items: DiscoveredSkill[], scope?: string, projectId?: string | null) =>
+    invoke<Skill[]>("skill_import", { items, scope, projectId: projectId ?? null }),
+  skillImportPath: (path: string, scope?: string, projectId?: string | null) =>
+    invoke<Skill[]>("skill_import_path", { path, scope, projectId: projectId ?? null }),
+  skillSyncPreview: (scope: "project" | "global", projectId: string | null, targets: string[]) =>
+    invoke<SkillSyncPreviewItem[]>("skill_sync_preview", { scope, projectId, targets }),
+  skillSyncToClis: (scope: "project" | "global", projectId: string | null, targets: string[]) =>
+    invoke<SkillSyncReportItem[]>("skill_sync_to_clis", { scope, projectId, targets }),
+
+  providerDetect: (refresh = false) => invoke<ProviderStatus[]>("provider_detect", { refresh }),
   providerUsage: () => invoke<QuotaUsageItem[]>("provider_usage"),
   agentSendPrompt: (params: {
     conversationId: string;
@@ -285,9 +627,20 @@ export const api = {
     provider: string;
     model: string;
     executionMode?: string;
+    attachmentsList?: Attachment[];
+    compactAt?: number;
   }) => invoke<PromptTurnResult>("agent_send_prompt", params),
+  agentRunList: (projectId: string | null, limit?: number) =>
+    invoke<AgentRun[]>("agent_run_list", { projectId, limit }),
   agentRunCancel: (conversationId: string) =>
     invoke<boolean>("agent_run_cancel", { conversationId }),
+
+  attachmentAddPath: (path: string) => invoke<Attachment>("attachment_add_path", { path }),
+  attachmentAddData: (name: string, data: string) => invoke<Attachment>("attachment_add_data", { name, data }),
+  attachmentAddUrl: (url: string) => invoke<Attachment>("attachment_add_url", { url }),
+  attachmentCapture: () => invoke<Attachment | null>("attachment_capture"),
+  attachmentPreview: (path: string) => invoke<string>("attachment_preview", { path }),
+  attachmentOpen: (path: string) => invoke<void>("attachment_open", { path }),
 
   terminalOpen: (projectId: string | null, cols: number, rows: number, cwd?: string) =>
     invoke<TerminalInfo>("terminal_open", { projectId, cwd: cwd ?? null, cols, rows }),

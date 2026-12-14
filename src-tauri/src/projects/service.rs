@@ -56,6 +56,41 @@ pub struct ProjectStats {
 pub struct GitChangeItem {
     pub rel_path: String,
     pub status: String,
+    /// Already in the index, so a commit would take it.
+    pub staged: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectKnowledge {
+    pub id: String,
+    pub project_id: String,
+    pub kind: String,
+    pub title: String,
+    pub content: String,
+    pub pinned: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectKnowledgeInput {
+    pub id: Option<String>,
+    pub project_id: String,
+    pub kind: Option<String>,
+    pub title: String,
+    pub content: String,
+    pub pinned: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCheckpoint {
+    pub ref_name: String,
+    pub label: String,
+    pub commit: String,
+    pub created_at: String,
 }
 
 const COLS: &str = "id, name, root, pinned, is_git, instructions, created_at, last_opened_at";
@@ -160,12 +195,12 @@ pub fn remove(conn: &Connection, id: &str) -> AppResult<()> {
     Ok(())
 }
 
-const DENY_DIRS: &[&str] = &[
+pub const DENY_DIRS: &[&str] = &[
     ".git", "node_modules", "target", "dist", "build", ".next", ".venv", "venv",
     "__pycache__", ".gradle", ".idea",
 ];
 
-fn is_sensitive(name: &str) -> bool {
+pub fn is_sensitive(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     n == ".env"
         || n.starts_with(".env.")
@@ -327,9 +362,311 @@ pub fn git_status(root: &Path) -> AppResult<Vec<GitChangeItem>> {
             "D" => "deleted",
             _ => "modified",
         };
-        items.push(GitChangeItem { rel_path, status: status.into() });
+        let staged = !line.starts_with([' ', '?']);
+        items.push(GitChangeItem { rel_path, status: status.into(), staged });
     }
     Ok(items)
+}
+
+pub fn git_diff(root: &Path, rel: Option<&str>) -> AppResult<String> {
+    let root = canonical_dir(root)?;
+    let mut cmd = std::process::Command::new("git");
+    cmd.current_dir(&root);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.args(["diff", "HEAD", "--"]);
+    if let Some(r) = rel.filter(|s| !s.trim().is_empty()) {
+        let rp = Path::new(r);
+        if rp.components().any(|c| !matches!(c, Component::Normal(_))) {
+            return Err(AppError::Invalid("invalid relative path".into()));
+        }
+        cmd.arg(r);
+    }
+    let out = cmd.output()?;
+    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+    // If untracked file (git diff HEAD returns empty), show file contents as added lines.
+    if text.trim().is_empty()
+        && let Some(r) = rel.filter(|s| !s.trim().is_empty())
+        && let Ok(preview) = read_file_preview(&root, r)
+    {
+        let mut synthetic = format!("--- /dev/null\n+++ b/{r}\n@@ -0,0 +1,{} @@\n", preview.content.lines().count());
+        for line in preview.content.lines() {
+            synthetic.push('+');
+            synthetic.push_str(line);
+            synthetic.push('\n');
+        }
+        text = synthetic;
+    }
+    if text.len() > 250_000 {
+        text.truncate(250_000);
+        text.push_str("\n... [diff truncated]");
+    }
+    Ok(text)
+}
+
+pub fn git_commit(root: &Path, message: &str) -> AppResult<String> {
+    let msg = message.trim();
+    if msg.is_empty() {
+        return Err(AppError::Invalid("commit message cannot be empty".into()));
+    }
+    let root = canonical_dir(root)?;
+    let run_git = |args: &[&str]| -> AppResult<std::process::Output> {
+        let mut cmd = std::process::Command::new("git");
+        cmd.args(args).current_dir(&root);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        Ok(cmd.output()?)
+    };
+
+    // What the user staged is what gets committed; with nothing staged, everything does.
+    if run_git(&["diff", "--cached", "--quiet"])?.status.success() {
+        let add = run_git(&["add", "-A"])?;
+        if !add.status.success() {
+            return Err(AppError::Internal(
+                String::from_utf8_lossy(&add.stderr).trim().to_string(),
+            ));
+        }
+    }
+    let commit = run_git(&["commit", "-m", msg])?;
+    if !commit.status.success() {
+        let err = String::from_utf8_lossy(&commit.stderr).trim().to_string();
+        let out = String::from_utf8_lossy(&commit.stdout).trim().to_string();
+        return Err(AppError::Invalid(if err.is_empty() { out } else { err }));
+    }
+    Ok(String::from_utf8_lossy(&commit.stdout).trim().to_string())
+}
+
+fn run_git_cmd(root: &Path, args: &[&str]) -> AppResult<std::process::Output> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(args).current_dir(root);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    Ok(cmd.output()?)
+}
+
+fn slugify_label(label: &str) -> String {
+    let s: String = label
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    let trimmed = s.trim_matches('-');
+    let clipped: String = trimmed.chars().take(36).collect();
+    if clipped.is_empty() { "checkpoint".into() } else { clipped }
+}
+
+pub fn git_checkpoint_create(root: &Path, label: &str) -> AppResult<GitCheckpoint> {
+    let root = canonical_dir(root)?;
+    if !root.join(".git").exists() {
+        return Err(AppError::Invalid("project is not a git repository".into()));
+    }
+    let clean_label = if label.trim().is_empty() { "Manual checkpoint" } else { label.trim() };
+    let stash_out = run_git_cmd(&root, &["stash", "create", clean_label])?;
+    let mut commit = String::from_utf8_lossy(&stash_out.stdout).trim().to_string();
+    if commit.is_empty() {
+        let head = run_git_cmd(&root, &["rev-parse", "HEAD"])?;
+        if !head.status.success() {
+            return Err(AppError::Invalid("repository has no commits yet".into()));
+        }
+        commit = String::from_utf8_lossy(&head.stdout).trim().to_string();
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let ref_name = format!("refs/ciracli/checkpoints/{ts}-{}", slugify_label(clean_label));
+    let upd = run_git_cmd(&root, &["update-ref", "-m", clean_label, &ref_name, &commit])?;
+    if !upd.status.success() {
+        return Err(AppError::Internal(
+            String::from_utf8_lossy(&upd.stderr).trim().to_string(),
+        ));
+    }
+    let short: String = commit.chars().take(8).collect();
+    Ok(GitCheckpoint {
+        ref_name,
+        label: clean_label.to_string(),
+        commit: short,
+        created_at: format!("{ts}"),
+    })
+}
+
+pub fn git_checkpoint_list(root: &Path) -> AppResult<Vec<GitCheckpoint>> {
+    let root = canonical_dir(root)?;
+    if !root.join(".git").exists() {
+        return Ok(Vec::new());
+    }
+    let out = run_git_cmd(
+        &root,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname)\t%(objectname:short)\t%(committerdate:iso8601)",
+            "refs/ciracli/checkpoints",
+        ],
+    )?;
+    if !out.status.success() {
+        return Ok(Vec::new());
+    }
+    let mut items = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let ref_name = parts[0].to_string();
+        let tail = ref_name.strip_prefix("refs/ciracli/checkpoints/").unwrap_or(&ref_name);
+        let label = tail
+            .split_once('-')
+            .map(|(_, slug)| slug.replace('-', " "))
+            .unwrap_or_else(|| tail.to_string());
+        items.push(GitCheckpoint {
+            ref_name,
+            label,
+            commit: parts[1].to_string(),
+            created_at: parts[2].to_string(),
+        });
+    }
+    Ok(items)
+}
+
+pub fn git_checkpoint_restore(root: &Path, ref_name: &str) -> AppResult<String> {
+    if !ref_name.starts_with("refs/ciracli/checkpoints/") || ref_name.contains("..") {
+        return Err(AppError::Invalid("invalid checkpoint reference".into()));
+    }
+    let root = canonical_dir(root)?;
+    let out = run_git_cmd(&root, &["checkout", ref_name, "--", "."])?;
+    if !out.status.success() {
+        return Err(AppError::Internal(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ));
+    }
+    Ok(format!("Restored working tree files from {ref_name}"))
+}
+
+pub fn git_discard_file(root: &Path, rel: &str) -> AppResult<()> {
+    let rel_path = Path::new(rel);
+    if rel_path.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err(AppError::Invalid("invalid relative file path".into()));
+    }
+    let root = canonical_dir(root)?;
+    let tracked = run_git_cmd(&root, &["ls-files", "--error-unmatch", "--", rel])?;
+    if tracked.status.success() {
+        let out = run_git_cmd(&root, &["checkout", "HEAD", "--", rel])?;
+        if !out.status.success() {
+            return Err(AppError::Internal(
+                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    let full = root.join(rel_path);
+    if full.is_file() {
+        let canon = full.canonicalize()?;
+        let clean = match canon.to_string_lossy().strip_prefix(r"\\?\") {
+            Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+            _ => canon,
+        };
+        if !clean.starts_with(&root) {
+            return Err(AppError::Invalid("path escapes project root".into()));
+        }
+        std::fs::remove_file(clean)?;
+    }
+    Ok(())
+}
+
+fn map_knowledge(r: &Row<'_>) -> rusqlite::Result<ProjectKnowledge> {
+    Ok(ProjectKnowledge {
+        id: r.get(0)?,
+        project_id: r.get(1)?,
+        kind: r.get(2)?,
+        title: r.get(3)?,
+        content: r.get(4)?,
+        pinned: r.get::<_, i64>(5)? != 0,
+        created_at: r.get(6)?,
+        updated_at: r.get(7)?,
+    })
+}
+
+pub fn knowledge_list(conn: &Connection, project_id: &str) -> AppResult<Vec<ProjectKnowledge>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, project_id, kind, title, content, pinned, created_at, updated_at
+         FROM project_knowledge
+         WHERE project_id = ?1
+         ORDER BY pinned DESC, updated_at DESC",
+    )?;
+    let rows = stmt.query_map([project_id], map_knowledge)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub fn knowledge_upsert(conn: &Connection, input: ProjectKnowledgeInput) -> AppResult<ProjectKnowledge> {
+    get(conn, &input.project_id)?;
+    let title = input.title.trim().to_string();
+    if title.is_empty() {
+        return Err(AppError::Invalid("knowledge note title cannot be empty".into()));
+    }
+    let kind = match input.kind.as_deref() {
+        Some("architecture" | "decision" | "convention" | "note") => input.kind.unwrap(),
+        _ => "note".into(),
+    };
+    let pinned = input.pinned.unwrap_or(true);
+
+    if let Some(id) = input.id {
+        conn.execute(
+            "UPDATE project_knowledge
+             SET kind = ?2, title = ?3, content = ?4, pinned = ?5, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+             WHERE id = ?1 AND project_id = ?6",
+            params![id, kind, title, input.content, pinned as i64, input.project_id],
+        )?;
+        conn.query_row(
+            "SELECT id, project_id, kind, title, content, pinned, created_at, updated_at
+             FROM project_knowledge WHERE id = ?1",
+            [&id],
+            map_knowledge,
+        )
+        .map_err(Into::into)
+    } else {
+        let id = uuid::Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO project_knowledge (id, project_id, kind, title, content, pinned)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, input.project_id, kind, title, input.content, pinned as i64],
+        )?;
+        conn.query_row(
+            "SELECT id, project_id, kind, title, content, pinned, created_at, updated_at
+             FROM project_knowledge WHERE id = ?1",
+            [&id],
+            map_knowledge,
+        )
+        .map_err(Into::into)
+    }
+}
+
+pub fn knowledge_remove(conn: &Connection, id: &str) -> AppResult<()> {
+    conn.execute("DELETE FROM project_knowledge WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+pub fn format_knowledge_prompt(items: &[ProjectKnowledge]) -> String {
+    let pinned: Vec<&ProjectKnowledge> = items
+        .iter()
+        .filter(|k| k.pinned && !k.content.trim().is_empty())
+        .collect();
+    if pinned.is_empty() {
+        return String::new();
+    }
+    let blocks: Vec<String> = pinned
+        .iter()
+        .map(|k| format!("### [{}] {}\n{}", k.kind, k.title, k.content.trim()))
+        .collect();
+    format!("Project intelligence:\n\n{}", blocks.join("\n\n"))
 }
 
 #[cfg(test)]

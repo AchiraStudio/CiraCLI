@@ -19,7 +19,7 @@ pub type AppResult<T> = Result<T, AppError>;
 /// The frontend only receives the short message; full detail goes to the log.
 impl Serialize for AppError {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        tracing::error!(error = ?self, "command failed");
+        tracing::error!(error = %super::redact::redact(&format!("{self:?}")), "command failed");
         s.serialize_str(&self.to_string())
     }
 }

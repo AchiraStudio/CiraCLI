@@ -1,19 +1,24 @@
 import { useEffect, useState } from "react";
 import {
+  BookOpen,
   FolderGit2,
   FolderPlus,
   FolderTree,
+  GitCompare,
+  ListChecks,
   MessageSquare,
   PanelLeft,
   PanelRight,
   Plug,
   Plus,
   Search,
+  Settings,
   SlidersHorizontal,
+  Sparkles,
   SunMoon,
   TerminalSquare,
 } from "lucide-react";
-import { PaletteMode, useStore } from "../store";
+import { PaletteMode, useStore, usePick } from "../store";
 import { shortProvider } from "../labels";
 import Modal from "./Modal";
 
@@ -54,9 +59,16 @@ function useCommands(mode: PaletteMode): Command[] {
     { id: "new", group: "Actions", label: "New chat", hint: "Ctrl+N", Icon: Plus, run: s.newChat },
     { id: "model", group: "Actions", label: "Choose agent and model", hint: "Ctrl+M", Icon: SlidersHorizontal, run: () => s.setModelModalOpen(true) },
     { id: "v:chat", group: "Actions", label: "Go to Chat", Icon: MessageSquare, run: () => s.setCenterView("chat") },
-    { id: "v:files", group: "Actions", label: "Go to Files", Icon: FolderTree, run: () => s.setCenterView("files") },
+    { id: "v:review", group: "Actions", label: "Open Change Review", Icon: GitCompare, run: () => s.openChangeReview(null) },
+    { id: "v:intel", group: "Actions", label: "Open Project Intelligence", Icon: BookOpen, run: () => s.openProjectIntelligence() },
+    { id: "v:files", group: "Actions", label: "Go to Files", Icon: FolderTree, run: () => { s.setFilesTab("files"); s.setCenterView("files"); } },
     { id: "v:term", group: "Actions", label: "Go to Terminal", Icon: TerminalSquare, run: () => s.setCenterView("terminal") },
     { id: "v:mcp", group: "Actions", label: "Go to MCP Hub", Icon: Plug, run: () => s.setCenterView("mcp") },
+    { id: "v:skills", group: "Actions", label: "Go to Skills Library", Icon: Sparkles, run: () => s.setCenterView("skills") },
+    { id: "v:search", group: "Actions", label: "Search files and chats", Icon: Search, run: () => { s.setFilesTab("search"); s.setCenterView("files"); } },
+    { id: "v:checks", group: "Actions", label: "Build and test", Icon: TerminalSquare, run: () => { s.setFilesTab("checks"); s.setCenterView("files"); } },
+    { id: "v:tasks", group: "Actions", label: "Go to Task board", Icon: ListChecks, run: () => s.setCenterView("tasks") },
+    { id: "v:settings", group: "Actions", label: "Settings", hint: "Ctrl+,", Icon: Settings, run: () => s.setCenterView("settings") },
     { id: "theme", group: "Actions", label: s.theme === "light" ? "Switch to dark mode" : "Switch to light mode", Icon: SunMoon, run: s.toggleTheme },
     { id: "left", group: "Actions", label: s.leftOpen ? "Hide sidebar" : "Show sidebar", hint: "Ctrl+B", Icon: PanelLeft, run: s.toggleLeft },
     { id: "right", group: "Actions", label: s.rightOpen ? "Hide inspector" : "Show inspector", Icon: PanelRight, run: s.toggleRight },
@@ -151,7 +163,7 @@ function Body({ mode }: { mode: PaletteMode }) {
 }
 
 export default function CommandPalette() {
-  const { palette, setPalette } = useStore();
+  const { palette, setPalette } = usePick("palette", "setPalette");
   return (
     <Modal open={palette !== null} onClose={() => setPalette(null)} className="palette" label="Command palette" top>
       {palette && <Body mode={palette} />}

@@ -1,3 +1,4 @@
+use super::probe::McpCheck;
 use crate::app::errors::{AppError, AppResult};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,9 @@ pub struct McpServer {
     pub source_cli: String,
     pub description: String,
     pub tools_count: i64,
+    /// Tools the user switched off; enforced for Claude Code runs.
+    pub blocked_tools: Vec<String>,
+    pub last_check: Option<McpCheck>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -60,10 +64,12 @@ fn map(r: &Row) -> rusqlite::Result<McpServer> {
         tools_count: r.get(11)?,
         created_at: r.get(12)?,
         updated_at: r.get(13)?,
+        blocked_tools: serde_json::from_str(&r.get::<_, String>(14)?).unwrap_or_default(),
+        last_check: serde_json::from_str(&r.get::<_, String>(15)?).ok(),
     })
 }
 
-const COLS: &str = "id, name, transport, command, args_json, url, env_json, enabled, targets_json, source_cli, description, tools_count, created_at, updated_at";
+const COLS: &str = "id, name, transport, command, args_json, url, env_json, enabled, targets_json, source_cli, description, tools_count, created_at, updated_at, blocked_tools_json, last_check_json";
 
 pub fn list(conn: &Connection) -> AppResult<Vec<McpServer>> {
     let mut stmt = conn.prepare(&format!("SELECT {COLS} FROM mcp_servers ORDER BY enabled DESC, name ASC"))?;
@@ -96,7 +102,6 @@ pub fn upsert(conn: &Connection, input: McpUpsertInput) -> AppResult<McpServer> 
     }
 
     let args_json = serde_json::to_string(&input.args.unwrap_or_default()).unwrap_or_else(|_| "[]".into());
-    let env_json = serde_json::to_string(&input.env.unwrap_or_default()).unwrap_or_else(|_| "{}".into());
     let targets = input
         .targets
         .filter(|t| !t.is_empty())
@@ -114,6 +119,10 @@ pub fn upsert(conn: &Connection, input: McpUpsertInput) -> AppResult<McpServer> 
             .optional()?
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
     };
+    // Secrets go to the credential store before anything reaches the database.
+    let mut env = input.env.unwrap_or_default();
+    super::secrets::protect(&id, &mut env)?;
+    let env_json = serde_json::to_string(&env).unwrap_or_else(|_| "{}".into());
 
     conn.execute(
         "INSERT INTO mcp_servers (id, name, transport, command, args_json, url, env_json, enabled, targets_json, source_cli, description, tools_count)
@@ -169,7 +178,37 @@ pub fn set_targets(conn: &Connection, id: &str, targets: Vec<String>) -> AppResu
     get(conn, id)
 }
 
+pub fn set_blocked_tools(conn: &Connection, id: &str, tools: Vec<String>) -> AppResult<McpServer> {
+    get(conn, id)?;
+    conn.execute(
+        "UPDATE mcp_servers SET blocked_tools_json = ?2 WHERE id = ?1",
+        params![id, serde_json::to_string(&tools).unwrap_or_else(|_| "[]".into())],
+    )?;
+    get(conn, id)
+}
+
+/// Stores a connection check, carrying the last successful time forward.
+pub fn record_check(conn: &Connection, id: &str, mut check: McpCheck) -> AppResult<McpServer> {
+    let previous = get(conn, id)?.last_check;
+    check.checked_at =
+        conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], |r| r.get(0))?;
+    check.last_ok_at = if check.ok {
+        Some(check.checked_at.clone())
+    } else {
+        previous.and_then(|p| p.last_ok_at)
+    };
+    conn.execute(
+        "UPDATE mcp_servers SET last_check_json = ?2,
+             tools_count = CASE WHEN ?3 THEN ?4 ELSE tools_count END WHERE id = ?1",
+        params![id, serde_json::to_string(&check).unwrap_or_default(), check.ok, check.tools.len() as i64],
+    )?;
+    get(conn, id)
+}
+
 pub fn remove(conn: &Connection, id: &str) -> AppResult<()> {
+    if let Ok(server) = get(conn, id) {
+        super::secrets::forget(&server);
+    }
     conn.execute("DELETE FROM mcp_servers WHERE id = ?1", [id])?;
     Ok(())
 }

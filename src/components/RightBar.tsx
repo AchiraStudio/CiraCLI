@@ -1,23 +1,10 @@
 import { useState } from "react";
-import {
-  Activity,
-  Cpu,
-  FileCode2,
-  Layers,
-  Plug,
-  Plus,
-  RefreshCw,
-} from "lucide-react";
-import { useStore } from "../store";
+import { RefreshCw, RotateCcw, Square } from "lucide-react";
+import { usePick } from "../store";
+import { shortProvider } from "../labels";
+import { tools } from "../tools-api";
 import FileTree from "./FileTree";
-
-const CLI_LABELS: { id: string; short: string }[] = [
-  { id: "agy", short: "agy" },
-  { id: "claude_code", short: "Claude" },
-  { id: "gemini_cli", short: "Gemini" },
-  { id: "codex", short: "Codex" },
-  { id: "opencode", short: "OpenCode" },
-];
+import Module from "./Module";
 
 function fmtTokens(n: number) {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -25,239 +12,342 @@ function fmtTokens(n: number) {
   return String(n);
 }
 
+/** "Weekly Limit Remaining" and "5-Hour Session" become short, comparable names. */
+function windowName(window: string) {
+  if (/five|5[- ]?h/i.test(window)) return "5-hour window";
+  if (/week|7[- ]?d/i.test(window)) return "Weekly";
+  return window.replace(/limit|remaining/gi, "").trim() || window;
+}
+
+/** `agy` reports ISO times; Claude reports its own wording, which is kept. */
+function resetText(at: string | null) {
+  if (!at) return "";
+  if (!/^\d{4}-\d{2}-\d{2}T/.test(at)) return `resets ${at.replace(/\s*\([^)]*\)\s*$/, "")}`;
+  const minutes = Math.round((new Date(at).getTime() - Date.now()) / 60_000);
+  if (!Number.isFinite(minutes) || minutes <= 0) return "resets now";
+  if (minutes < 60) return `resets in ${minutes}m`;
+  if (minutes < 2880) return `resets in ${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  return `resets in ${Math.round(minutes / 1440)} days`;
+}
+
 export default function RightBar() {
   const {
-    bootstrapping,
+    retryRun,
     selectedProjectId,
+    projects,
     projectStats,
+    projectKnowledge,
     gitChanges,
     refreshGitStatus,
     stats,
+    providers,
     quotaUsage,
     refreshProviders,
     refreshingProviders,
     trackedFiles,
     mcpServers,
     toggleMcp,
-    setMcpTargets,
+    skills,
+    toggleSkill,
+    activeRuns,
+    agentRuns,
+    jumpToRunConversation,
+    cancelRun,
     setCenterView,
+    openChangeReview,
+    openProjectIntelligence,
     openFilePreview,
-    refreshMcp,
-  } = useStore();
+    selectedConversationId,
+    activeProvider,
+    compactAt,
+    compactingId,
+    compactNow,
+    graph,
+    setFilesTab,
+  } = usePick(
+    "retryRun",
+    "selectedProjectId",
+    "projects",
+    "projectStats",
+    "projectKnowledge",
+    "gitChanges",
+    "refreshGitStatus",
+    "stats",
+    "providers",
+    "quotaUsage",
+    "refreshProviders",
+    "refreshingProviders",
+    "trackedFiles",
+    "mcpServers",
+    "toggleMcp",
+    "skills",
+    "toggleSkill",
+    "activeRuns",
+    "agentRuns",
+    "jumpToRunConversation",
+    "cancelRun",
+    "setCenterView",
+    "openChangeReview",
+    "openProjectIntelligence",
+    "openFilePreview",
+    "selectedConversationId",
+    "activeProvider",
+    "compactAt",
+    "compactingId",
+    "compactNow",
+    "graph",
+    "setFilesTab",
+  );
 
-  const [filesMode, setFilesMode] = useState<"git" | "chat" | "tree">("git");
+  const [fileList, setFileList] = useState<"tree" | "chat">("tree");
+  const [allAgents, setAllAgents] = useState(false);
 
+  const project = projects.find((p) => p.id === selectedProjectId);
   const ctx = stats?.context;
   const used = ctx?.usedTokens ?? 0;
-  const limit = ctx?.limitTokens ?? 200_000;
-  const pct = Math.min(100, Math.round((used / Math.max(limit, 1)) * 100));
+  const limit = Math.max(ctx?.limitTokens ?? 0, 1_000_000);
+  const reported = ctx?.reportedInputTokens ?? 0;
+  const liveQuota = quotaUsage.filter((q) => q.provider === activeProvider);
+  const tightest = liveQuota.length > 0 ? Math.min(...liveQuota.map((q) => q.remainingPct)) : null;
 
-  const toggleTarget = (serverId: string, current: string[], cliId: string) => {
-    const next = current.includes(cliId)
-      ? current.filter((t) => t !== cliId)
-      : [...current, cliId];
-    setMcpTargets(serverId, next);
-  };
+  const liveRunList = Object.values(activeRuns);
+  const runningCount = liveRunList.length;
+  const activeMcps = mcpServers.filter((s) => s.enabled).length;
+  const activeSkills = skills.filter((s) => s.enabled).length;
+  const pinnedNotes = projectKnowledge.filter((k) => k.pinned).length;
 
   return (
     <aside className="right-bar" aria-label="Workspace inspector">
       <div className="right-scroll">
-        {/* Module 1: Context Window */}
-        <section className="panel-module">
-          <div className="module-head">
-            <h2 className="module-title">
-              <Layers size={12} aria-hidden="true" /> Context Window (est.)
-            </h2>
-            <span className="num-pill">{pct}%</span>
-          </div>
-
+        <Module id="context" title="Context" summary={`${fmtTokens(used)} / ${fmtTokens(limit)}`}>
           <div className="ctx-meter">
-            <div className="ctx-numbers">
-              <strong>{fmtTokens(used)}</strong>
-              <span>/ {fmtTokens(limit)} tokens</span>
-            </div>
-            <div className="ctx-track" aria-label="Estimated context window usage">
+            <div className="ctx-track" aria-label="Context window breakdown" title="Estimated from what is sent">
               <div
                 className="ctx-seg sys"
-                style={{ width: `${Math.min(100, ((ctx?.systemTokens ?? 0) / limit) * 100)}%` }}
-                title={`System & instructions: ${fmtTokens(ctx?.systemTokens ?? 0)}`}
+                style={{
+                  width: `${Math.min(100, (((ctx?.systemTokens ?? 0) + (ctx?.knowledgeTokens ?? 0)) / limit) * 100)}%`,
+                }}
               />
               <div
                 className="ctx-seg mcp"
-                style={{ width: `${Math.min(100, ((ctx?.mcpTokens ?? 0) / limit) * 100)}%` }}
-                title={`MCP schemas: ${fmtTokens(ctx?.mcpTokens ?? 0)}`}
+                style={{
+                  width: `${Math.min(100, (((ctx?.mcpTokens ?? 0) + (ctx?.skillsTokens ?? 0)) / limit) * 100)}%`,
+                }}
               />
               <div
                 className="ctx-seg hist"
                 style={{ width: `${Math.min(100, ((ctx?.historyTokens ?? 0) / limit) * 100)}%` }}
-                title={`Chat history: ${fmtTokens(ctx?.historyTokens ?? 0)}`}
               />
               <div
                 className="ctx-seg files"
                 style={{ width: `${Math.min(100, ((ctx?.filesTokens ?? 0) / limit) * 100)}%` }}
-                title={`Tracked files: ${fmtTokens(ctx?.filesTokens ?? 0)}`}
               />
             </div>
-            <div className="ctx-legend">
-              <span><i className="dot sys" aria-hidden="true" />Sys {fmtTokens(ctx?.systemTokens ?? 0)}</span>
-              <span><i className="dot mcp" aria-hidden="true" />MCP {fmtTokens(ctx?.mcpTokens ?? 0)}</span>
-              <span><i className="dot hist" aria-hidden="true" />Chat {fmtTokens(ctx?.historyTokens ?? 0)}</span>
-              <span><i className="dot files" aria-hidden="true" />Files {fmtTokens(ctx?.filesTokens ?? 0)}</span>
-            </div>
-          </div>
-        </section>
-
-        {/* Module 2: AI Usage & Live Quota */}
-        <section className="panel-module">
-          <div className="module-head">
-            <h2 className="module-title">
-              <Activity size={12} aria-hidden="true" /> AI Usage &amp; Stats
-            </h2>
-            <button
-              type="button"
-              className="mini-icon"
-              onClick={refreshProviders}
-              disabled={refreshingProviders}
-              aria-label="Refresh live CLI quota usage"
-              title="Refresh live agy quota usage"
-            >
-              <RefreshCw
-                size={12}
-                aria-hidden="true"
-                className={refreshingProviders ? "spin" : ""}
-              />
-            </button>
-          </div>
-
-          <div className="stats-grid">
-            <div className="stat-tile">
-              <span className="stat-label">Tokens In / Out</span>
-              <span className="stat-val">
-                {fmtTokens(stats?.totalInputTokens ?? 0)} / {fmtTokens(stats?.totalOutputTokens ?? 0)}
-              </span>
-            </div>
-            <div className="stat-tile">
-              <span className="stat-label">Recorded Cost</span>
-              <span className="stat-val">
-                {(stats?.totalCostUsd ?? 0) > 0
-                  ? `$${(stats?.totalCostUsd ?? 0).toFixed(4)}`
-                  : "N/A"}
-              </span>
-            </div>
-            <div className="stat-tile">
-              <span className="stat-label">Chats / Msgs</span>
-              <span className="stat-val">
-                {stats?.totalConversations ?? 0} / {stats?.totalMessages ?? 0}
-              </span>
-            </div>
-            {selectedProjectId && (
-              <div className="stat-tile">
-                <span className="stat-label">Repo Files</span>
-                <span className="stat-val">{projectStats?.fileCount ?? 0}</span>
-              </div>
-            )}
-          </div>
-
-          {quotaUsage.length > 0 && (
-            <div className="quota-list">
-              <div className="quota-head">agy Live Quota Remaining</div>
-              {quotaUsage.map((q, i) => (
-                <div key={`${q.group}-${q.window}-${i}`} className="quota-row">
-                  <div className="quota-labels">
-                    <span>{q.group} ({q.window.replace(" Limit Remaining", "")})</span>
-                    <strong>{q.remainingPct}%</strong>
-                  </div>
-                  <div className="quota-bar">
-                    <div
-                      className={`quota-fill ${q.remainingPct <= 20 ? "low" : ""}`}
-                      style={{ width: `${Math.min(100, Math.max(0, q.remainingPct))}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* Module 3: Files & Git Changes, only where a folder is attached */}
-        {selectedProjectId && (
-        <section className="panel-module">
-          <div className="module-head">
-            <h2 className="module-title">
-              <FileCode2 size={12} aria-hidden="true" /> Files
-            </h2>
-            <div className="module-head-actions">
-              {filesMode === "git" && (
-                <button
-                  type="button"
-                  className="mini-icon"
-                  onClick={refreshGitStatus}
-                  aria-label="Refresh git status"
-                  title="Refresh git status"
-                >
-                  <RefreshCw size={11} aria-hidden="true" />
-                </button>
-              )}
-              <div className="mini-seg" role="tablist" aria-label="Files view mode">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={filesMode === "git"}
-                  className={filesMode === "git" ? "on" : ""}
-                  onClick={() => setFilesMode("git")}
-                >
-                  Git ({gitChanges.length})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={filesMode === "chat"}
-                  className={filesMode === "chat" ? "on" : ""}
-                  onClick={() => setFilesMode("chat")}
-                >
-                  Chat ({trackedFiles.length})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={filesMode === "tree"}
-                  className={filesMode === "tree" ? "on" : ""}
-                  onClick={() => setFilesMode("tree")}
-                >
-                  Tree
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {filesMode === "git" ? (
-            gitChanges.length === 0 ? (
-              <div className="module-empty">Working tree is clean.</div>
-            ) : (
-              <ul className="mod-list compact-list">
-                {gitChanges.map((g) => (
-                  <li key={g.relPath} className="mod-row">
-                    <button
-                      type="button"
-                      className="mod-row-main"
-                      onClick={() => g.status !== "deleted" && openFilePreview(g.relPath)}
-                      disabled={g.status === "deleted"}
-                      title={g.relPath}
-                    >
-                      <span className="file-row-line">
-                        <span className={`action-tag ${g.status}`}>{g.status}</span>
-                        <span className="mod-row-title">{g.relPath}</span>
-                      </span>
-                    </button>
+            <ul className="ctx-sources">
+              {ctx?.sources
+                ?.filter((src) => src.tokens > 0)
+                .map((src) => (
+                  <li key={src.label} className="ctx-source-row" title={src.detail}>
+                    <span className="ctx-source-left">
+                      <i className={`dot ${src.kind}`} aria-hidden="true" />
+                      <span>{src.label}</span>
+                    </span>
+                    <span className="ctx-source-tok">{fmtTokens(src.tokens)}</span>
                   </li>
                 ))}
-              </ul>
-            )
-          ) : filesMode === "chat" ? (
-            trackedFiles.length === 0 ? (
-              <div className="module-empty">
-                No created or referenced files tracked in this chat yet.
+              {reported > 0 && (
+                <li className="ctx-source-row" title="Counted by the CLI across every step of its last turn">
+                  <span className="ctx-source-left">Last turn, as reported</span>
+                  <span className="ctx-source-tok">{fmtTokens(reported)}</span>
+                </li>
+              )}
+            </ul>
+            <div className="compact-row">
+              <span className="muted-note">
+                {compactAt > 0 ? `Compacts near ${fmtTokens(compactAt)}` : "Auto-compact off"}
+              </span>
+              <button
+                type="button"
+                className="chip-btn"
+                disabled={!selectedConversationId || Boolean(compactingId) || Boolean(activeRuns[selectedConversationId])}
+                onClick={compactNow}
+                title="Summarize older messages now"
+              >
+                {compactingId ? "Compacting..." : "Compact"}
+              </button>
+            </div>
+          </div>
+        </Module>
+
+        {(agentRuns.length > 0 || runningCount > 0) && (
+          <Module
+            id="runs"
+            title="Runs"
+            summary={runningCount > 0 ? `${runningCount} running` : undefined}
+            summaryTone="accent"
+            defaultOpen={runningCount > 0}
+          >
+            <ul className="run-list">
+              {agentRuns.slice(0, 5).map((r) => {
+                const live = activeRuns[r.conversationId];
+                const isRunning = r.status === "running" || r.status === "queued" || Boolean(live);
+                const failed = ["failed", "timed_out", "interrupted", "cancelled"].includes(r.status) && !live;
+                const state = r.status === "queued" ? "queued" : isRunning ? "running" : r.status.replace("_", " ");
+                return (
+                  <li key={r.id} className={`run-row ${isRunning ? "is-running" : ""}`}>
+                    <button
+                      type="button"
+                      className="run-row-main"
+                      onClick={() => jumpToRunConversation(r)}
+                      title={`${r.promptPreview || "Agent run"}\n${shortProvider(r.provider)}, ${state}`}
+                    >
+                      <span className="run-row-top">
+                        <span
+                          className={`run-dot ${isRunning && r.status !== "queued" ? "running" : r.status}`}
+                          aria-hidden="true"
+                        />
+                        <span className="run-prompt">{r.promptPreview || "Agent run"}</span>
+                        <span className="sr-only">{state}</span>
+                      </span>
+                      {isRunning && <span className="run-meta">{live?.streamingActivity ?? state}</span>}
+                    </button>
+                    {failed && (
+                      <button
+                        type="button"
+                        className="mini-icon row-extra"
+                        onClick={() => void retryRun(r)}
+                        title="Send this request again"
+                        aria-label="Retry run"
+                      >
+                        <RotateCcw size={11} aria-hidden="true" />
+                      </button>
+                    )}
+                    {isRunning && (
+                      <button
+                        type="button"
+                        className="mini-icon danger"
+                        onClick={() => cancelRun(r.conversationId)}
+                        title="Stop this run"
+                        aria-label="Stop run"
+                      >
+                        <Square size={11} fill="currentColor" aria-hidden="true" />
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="acc-links">
+              {runningCount > 1 && (
+                <button type="button" className="acc-link-btn" onClick={() => void tools.cancelAllRuns()}>
+                  Stop all
+                </button>
+              )}
+              {selectedProjectId && (
+                <button type="button" className="acc-link-btn" onClick={() => setCenterView("tasks")}>
+                  Task board
+                </button>
+              )}
+            </div>
+          </Module>
+        )}
+
+        {selectedProjectId && gitChanges.length > 0 && (
+          <Module
+            id="git"
+            title="Changes"
+            summary={gitChanges.length}
+            summaryTone="warn"
+            action={
+              <button
+                type="button"
+                className="mini-icon"
+                onClick={refreshGitStatus}
+                aria-label="Refresh git status"
+                title="Refresh"
+              >
+                <RefreshCw size={11} aria-hidden="true" />
+              </button>
+            }
+          >
+            <ul className="mod-list compact-list">
+              {gitChanges.slice(0, 6).map((g) => (
+                <li key={g.relPath} className="mod-row">
+                  <button
+                    type="button"
+                    className="mod-row-main"
+                    onClick={() => openChangeReview(g.relPath)}
+                    title={`Review diff for ${g.relPath}`}
+                  >
+                    <span className="file-row-line">
+                      <span className={`action-tag ${g.status}`}>{g.status[0]?.toUpperCase()}</span>
+                      <span className="mod-row-title">{g.relPath}</span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <button type="button" className="acc-link-btn" onClick={() => openChangeReview(null)}>
+              Review all {gitChanges.length}
+            </button>
+          </Module>
+        )}
+
+        {selectedProjectId && (
+          <Module
+            id="intelligence"
+            title="Intelligence"
+            summary={pinnedNotes > 0 ? `${pinnedNotes} pinned` : undefined}
+          >
+            <span className="muted-note">
+              {graph ? `Code map: ${graph.files.length} files, ${graph.edges.length} links` : "Code map: building..."}
+            </span>
+            <div className="acc-links">
+              <button
+                type="button"
+                className="acc-link-btn"
+                onClick={() => {
+                  setFilesTab("graph");
+                  setCenterView("files");
+                }}
+              >
+                Code map
+              </button>
+              <button type="button" className="acc-link-btn" onClick={openProjectIntelligence}>
+                {project?.instructions?.trim() ? "Notes and instructions" : "Add notes"}
+              </button>
+            </div>
+          </Module>
+        )}
+
+        {selectedProjectId && (
+          <Module id="files" title="Files" summary={projectStats?.fileCount ?? 0}>
+            <div className="mini-seg" role="tablist" aria-label="Files view">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={fileList === "tree"}
+                className={fileList === "tree" ? "on" : ""}
+                onClick={() => setFileList("tree")}
+              >
+                Tree
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={fileList === "chat"}
+                className={fileList === "chat" ? "on" : ""}
+                onClick={() => setFileList("chat")}
+              >
+                In chat ({trackedFiles.length})
+              </button>
+            </div>
+            {fileList === "tree" ? (
+              <div className="right-tree-wrap">
+                <FileTree key={selectedProjectId} projectId={selectedProjectId} onSelectFile={openFilePreview} />
               </div>
+            ) : trackedFiles.length === 0 ? (
+              <div className="module-empty">No files in this chat yet.</div>
             ) : (
               <ul className="mod-list compact-list">
                 {trackedFiles.map((f) => (
@@ -269,100 +359,123 @@ export default function RightBar() {
                       title={f.relPath}
                     >
                       <span className="file-row-line">
-                        <span className={`action-tag ${f.action}`}>{f.action}</span>
+                        <span className={`action-tag ${f.action}`}>{f.action[0]?.toUpperCase()}</span>
                         <span className="mod-row-title">{f.relPath}</span>
                       </span>
                     </button>
                   </li>
                 ))}
               </ul>
-            )
-          ) : (
-            <div className="right-tree-wrap">
-              <FileTree
-                key={selectedProjectId}
-                projectId={selectedProjectId}
-                onSelectFile={openFilePreview}
-              />
-            </div>
-          )}
-        </section>
+            )}
+          </Module>
         )}
 
-        {/* Module 4: Unified MCP Tools */}
-        <section className="panel-module">
-          <div className="module-head">
-            <h2 className="module-title">
-              <Plug size={12} aria-hidden="true" /> Unified MCP Tools
-            </h2>
-            <div className="module-head-actions">
-              <button
-                type="button"
-                className="mini-icon"
-                onClick={refreshMcp}
-                aria-label="Rescan local CLI MCP configs"
-                title="Rescan local CLI MCP configs"
-              >
-                <RefreshCw size={12} aria-hidden="true" />
-              </button>
-              <button type="button" className="chip-btn" onClick={() => setCenterView("mcp")}>
-                <Plus size={12} aria-hidden="true" />
-                <span>Manage</span>
-              </button>
-            </div>
-          </div>
-
-          {bootstrapping ? (
-            <div className="module-empty">Scanning local CLI MCP tools...</div>
-          ) : mcpServers.length === 0 ? (
-            <div className="module-empty">
-              <span>No unified MCP servers yet.</span>
-              <button type="button" className="inline-link" onClick={() => setCenterView("mcp")}>
-                Import from agy or other CLIs
-              </button>
-            </div>
-          ) : (
-            <ul className="mcp-mini-list">
-              {mcpServers.map((s) => (
-                <li key={s.id} className={`mcp-mini-card ${s.enabled ? "on" : "off"}`}>
-                  <div className="mcp-mini-top">
-                    <div className="mcp-mini-name">
-                      <Cpu size={12} aria-hidden="true" />
-                      <span>{s.name}</span>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={s.enabled}
-                      className={`switch-btn ${s.enabled ? "on" : ""}`}
-                      onClick={() => toggleMcp(s.id, !s.enabled)}
-                      aria-label={`Toggle ${s.name}`}
-                    >
-                      <span />
-                    </button>
-                  </div>
-                  <div className="mcp-target-pills">
-                    {CLI_LABELS.map((cli) => {
-                      const active = s.targets.includes(cli.id);
-                      return (
+        {(mcpServers.length > 0 || skills.length > 0) && (
+          <Module id="tools" title="MCP & Skills" summary={`${activeMcps + activeSkills} on`}>
+            {[
+              {
+                label: "MCP",
+                view: "mcp" as const,
+                items: mcpServers.map((m) => ({ ...m, hint: m.command || m.url, toggle: toggleMcp })),
+              },
+              {
+                label: "Skills",
+                view: "skills" as const,
+                items: skills.map((k) => ({ ...k, hint: k.description || k.name, toggle: toggleSkill })),
+              },
+            ]
+              .filter((group) => group.items.length > 0)
+              .map((group) => (
+                <div key={group.label}>
+                  <h3 className="acc-sub">{group.label}</h3>
+                  <ul className="simple-toggle-list">
+                    {group.items.slice(0, 6).map((item) => (
+                      <li key={item.id} className="simple-toggle-row">
+                        <span className="mod-row-title" title={item.hint}>
+                          {item.name}
+                        </span>
                         <button
-                          key={cli.id}
                           type="button"
-                          className={`cli-chip ${active ? "on" : ""}`}
-                          aria-pressed={active}
-                          onClick={() => toggleTarget(s.id, s.targets, cli.id)}
-                          title={`Share ${s.name} with ${cli.short}`}
+                          role="switch"
+                          aria-checked={item.enabled}
+                          className={`switch-btn ${item.enabled ? "on" : ""}`}
+                          onClick={() => item.toggle(item.id, !item.enabled)}
+                          aria-label={`Toggle ${item.name}`}
                         >
-                          {cli.short}
+                          <span />
                         </button>
-                      );
-                    })}
-                  </div>
-                </li>
+                      </li>
+                    ))}
+                  </ul>
+                  <button type="button" className="acc-link-btn" onClick={() => setCenterView(group.view)}>
+                    {group.items.length > 6 ? `All ${group.items.length}` : "Manage"}
+                  </button>
+                </div>
               ))}
-            </ul>
+          </Module>
+        )}
+
+        <Module
+          id="usage"
+          title="Usage"
+          summary={tightest === null ? undefined : `${tightest}% left`}
+          summaryTone={tightest !== null && tightest <= 20 ? "warn" : "default"}
+          action={
+            <button
+              type="button"
+              className="mini-icon"
+              onClick={refreshProviders}
+              disabled={refreshingProviders}
+              aria-label="Refresh live CLI quota usage"
+              title="Refresh"
+            >
+              <RefreshCw size={11} aria-hidden="true" className={refreshingProviders ? "spin" : ""} />
+            </button>
+          }
+        >
+          <span className="muted-note">
+            {fmtTokens(stats?.totalInputTokens ?? 0)} in, {fmtTokens(stats?.totalOutputTokens ?? 0)} out
+            {(stats?.totalCostUsd ?? 0) > 0 && `, $${(stats?.totalCostUsd ?? 0).toFixed(2)}`}
+          </span>
+
+          {providers
+            .filter((p) => p.installed && (allAgents || p.id === activeProvider))
+            .map((p) => {
+              const pQuotas = quotaUsage.filter((q) => q.provider === p.id);
+              const pStat = stats?.byProvider?.find((s) => s.provider === p.id);
+              if (pQuotas.length === 0 && !pStat) return null;
+              return (
+                <div key={p.id} className="quota-list">
+                  <div className="quota-head">
+                    <span>{p.name}</span>
+                    {pStat && <span>{fmtTokens(pStat.inputTokens + pStat.outputTokens)} tokens</span>}
+                  </div>
+                  {pQuotas.map((q, i) => (
+                    <div key={`${q.provider}-${q.group}-${q.window}-${i}`} className="quota-row">
+                      <div className="quota-labels">
+                        <span>
+                          {q.group === p.name ? windowName(q.window) : `${q.group} · ${windowName(q.window)}`}
+                        </span>
+                        <strong>{q.remainingPct}% left</strong>
+                      </div>
+                      <div className="quota-bar">
+                        <div
+                          className={`quota-fill ${q.remainingPct <= 20 ? "low" : ""}`}
+                          style={{ width: `${Math.min(100, Math.max(0, q.remainingPct))}%` }}
+                        />
+                      </div>
+                      {q.resetsAt && <span className="quota-reset">{resetText(q.resetsAt)}</span>}
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+          {providers.filter((p) => p.installed).length > 1 && (
+            <button type="button" className="acc-link-btn" onClick={() => setAllAgents((v) => !v)}>
+              {allAgents ? "This agent only" : "All agents"}
+            </button>
           )}
-        </section>
+        </Module>
       </div>
     </aside>
   );

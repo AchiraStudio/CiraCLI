@@ -1,271 +1,158 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Cpu, RefreshCw, Search, ShieldCheck, Terminal, X } from "lucide-react";
-import { ChatMode, useStore } from "../store";
+import { useMemo } from "react";
+import { Check, RefreshCw, X } from "lucide-react";
+import { groupModels, ModelGroup, modelFor, variantFor } from "../models";
+import { formatContext } from "../labels";
+import { ChatMode, usePick } from "../store";
 import Modal from "./Modal";
 
-function formatContext(tokens: number) {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(0)}M ctx`;
-  return `${Math.round(tokens / 1_000)}k ctx`;
-}
-
 const MODES: { id: ChatMode; label: string; desc: string }[] = [
-  { id: "chat", label: "Accept Edits", desc: "Interactive workspace turns with edit access" },
-  { id: "plan", label: "Plan Only", desc: "Read-only exploration and implementation planning" },
-  { id: "auto", label: "Autonomous", desc: "Executes multi-step tasks with minimal stops" },
+  { id: "chat", label: "Accept Edits", desc: "Interactive turns with edit access" },
+  { id: "plan", label: "Plan", desc: "Read-only exploration and planning" },
+  { id: "auto", label: "Autonomous", desc: "Multi-step tasks with minimal stops" },
 ];
 
 export default function ModelSelectorModal() {
-  const {
-    modelModalOpen,
-    setModelModalOpen,
-    providers,
-    refreshingProviders,
-    refreshProviders,
-    activeProvider,
-    activeModel,
-    chatMode,
-    setChatMode,
-    setProviderAndModel,
-    mcpServers,
-  } = useStore();
+  const { modelModalOpen, setModelModalOpen, providers, refreshingProviders, refreshProviders, activeProvider, activeModel, chatMode, setChatMode, setProviderAndModel } = usePick("modelModalOpen", "setModelModalOpen", "providers", "refreshingProviders", "refreshProviders", "activeProvider", "activeModel", "chatMode", "setChatMode", "setProviderAndModel");
 
-  const [browsingProvider, setBrowsingProvider] = useState(activeProvider);
-  const [query, setQuery] = useState("");
-  const [familyFilter, setFamilyFilter] = useState("All");
-  const searchRef = useRef<HTMLInputElement>(null);
+  const provider = providers.find((p) => p.id === activeProvider) ?? providers[0];
 
-  useEffect(() => {
-    if (!modelModalOpen) return;
-    setBrowsingProvider(activeProvider);
-    setQuery("");
-    setFamilyFilter("All");
-    const timer = setTimeout(() => searchRef.current?.focus(), 20);
-    return () => clearTimeout(timer);
-  }, [modelModalOpen, activeProvider]);
+  const groups = useMemo(() => groupModels(provider?.models ?? []), [provider]);
 
-  const currentProvider = useMemo(
-    () => providers.find((p) => p.id === browsingProvider) ?? providers[0],
-    [providers, browsingProvider],
-  );
+  const activeGroup = groups.find((g) => g.variants.some((v) => v.id === activeModel)) ?? groups[0];
+  const activeVariant = activeGroup?.variants.find((v) => v.id === activeModel);
+  const efforts = activeGroup?.variants.filter((v) => v.effort) ?? [];
 
-  const families = useMemo(() => {
-    const set = new Set<string>(["All"]);
-    for (const m of currentProvider?.models ?? []) set.add(m.family);
-    return Array.from(set);
-  }, [currentProvider]);
-
-  const filteredModels = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return (currentProvider?.models ?? []).filter((m) => {
-      if (familyFilter !== "All" && m.family !== familyFilter) return false;
-      if (!q) return true;
-      return (
-        m.label.toLowerCase().includes(q) ||
-        m.id.toLowerCase().includes(q) ||
-        m.family.toLowerCase().includes(q) ||
-        (m.effort?.toLowerCase().includes(q) ?? false)
-      );
-    });
-  }, [currentProvider, familyFilter, query]);
-
-  const sharedMcpCount = currentProvider
-    ? mcpServers.filter((s) => s.enabled && s.targets.includes(currentProvider.id)).length
-    : 0;
+  // Switching model keeps the current effort when the new one offers it.
+  function pickGroup(g: ModelGroup) {
+    void setProviderAndModel(provider.id, variantFor(g, activeVariant?.effort).id);
+  }
 
   return (
     <Modal
-      open={modelModalOpen}
+      open={modelModalOpen && !!provider}
       onClose={() => setModelModalOpen(false)}
-      className="model-modal"
+      className="mm-dialog"
       labelledBy="model-modal-title"
     >
-        <div className="model-modal-head">
-          <div>
-            <h2 id="model-modal-title">Agent CLI and Model Selection</h2>
-            <p className="modal-sub">
-              Switch native coding CLIs, inspect live models, and choose an execution policy.
-            </p>
+      {provider && (
+        <>
+          <div className="mm-head">
+            <h2 id="model-modal-title">Model &amp; effort</h2>
+            <div className="mm-head-actions">
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={refreshProviders}
+                disabled={refreshingProviders}
+                title="Re-detect installed CLIs and models"
+                aria-label="Refresh CLIs"
+              >
+                <RefreshCw size={14} aria-hidden="true" className={refreshingProviders ? "spin" : ""} />
+              </button>
+              <button type="button" className="icon-btn" onClick={() => setModelModalOpen(false)} aria-label="Close">
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
           </div>
-          <div className="modal-head-actions">
-            <button
-              type="button"
-              className="btn-ghost"
-              onClick={refreshProviders}
-              disabled={refreshingProviders}
-              title="Re-detect installed CLIs and refresh model catalog"
-            >
-              <RefreshCw
-                size={14}
-                aria-hidden="true"
-                className={refreshingProviders ? "spin" : ""}
-              />
-              <span>{refreshingProviders ? "Refreshing..." : "Refresh CLIs"}</span>
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => setModelModalOpen(false)}
-              aria-label="Close model selection dialog"
-            >
-              <X size={16} aria-hidden="true" />
-            </button>
-          </div>
-        </div>
 
-        <div className="model-modal-body">
-          {/* Left Rail: Agent CLIs */}
-          <div className="provider-rail" role="tablist" aria-label="Agent CLIs">
-            <div className="rail-label">Installed &amp; Supported CLIs</div>
-            {providers.map((p) => {
-              const selected = p.id === browsingProvider;
-              const isActive = p.id === activeProvider;
-              return (
+          <div className="mm-section">
+            <div className="mm-label">Agent</div>
+            <div className="mm-chips" role="radiogroup" aria-label="Agent CLI">
+              {providers.map((p) => (
                 <button
                   key={p.id}
                   type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  className={`provider-tab ${selected ? "selected" : ""}`}
+                  role="radio"
+                  aria-checked={p.id === activeProvider}
+                  data-autofocus={p.id === activeProvider || undefined}
+                  disabled={!p.installed}
+                  className={`mm-chip ${p.id === activeProvider ? "on" : ""}`}
+                  title={p.installed ? (p.path ?? p.binary) : `${p.binary} not found on PATH`}
                   onClick={() => {
-                    setBrowsingProvider(p.id);
-                    setFamilyFilter("All");
+                    if (p.id !== activeProvider) void setProviderAndModel(p.id, modelFor(p));
                   }}
                 >
-                  <div className="provider-tab-top">
-                    <span className="provider-tab-name">{p.name}</span>
-                    <span className={`cli-status ${p.installed ? "ready" : "missing"}`}>
-                      {p.installed ? "Ready" : "Missing"}
-                    </span>
-                  </div>
-                  <div className="provider-tab-sub">
-                    <span>{p.binary}</span>
-                    {isActive && <span className="active-tag">Active</span>}
-                  </div>
+                  <i className={`cli-dot ${p.installed ? "ok" : "missing"}`} aria-hidden="true" />
+                  {p.name}
                 </button>
-              );
-            })}
+              ))}
+            </div>
           </div>
 
-          {/* Right Panel: Search, Family Filter, Model Grid, Execution Policy */}
-          <div className="model-catalog">
-            {currentProvider && (
-              <>
-                <div className="catalog-banner">
-                  <div className="catalog-meta">
-                    <span className="meta-item">
-                      <Terminal size={13} aria-hidden="true" />
-                      {currentProvider.path ?? `${currentProvider.binary} not found on PATH`}
-                    </span>
-                    <span className="meta-item">
-                      <Cpu size={13} aria-hidden="true" />
-                      {sharedMcpCount} unified MCP server(s) linked ({currentProvider.mcpFormat})
-                    </span>
-                  </div>
-                </div>
+          <div className="mm-section">
+            <div className="mm-label">Model</div>
+            <div className="mm-models" role="radiogroup" aria-label="Model">
+              {groups.map((g) => {
+                const on = g === activeGroup;
+                return (
+                  <button
+                    key={g.name}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    className={`mm-model ${on ? "on" : ""}`}
+                    onClick={() => pickGroup(g)}
+                  >
+                    <span>{g.name}</span>
+                    {on && <Check size={14} aria-hidden="true" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-                <div className="catalog-toolbar">
-                  <div className="search-field">
-                    <label htmlFor="model-search-input" className="sr-only">
-                      Filter models
-                    </label>
-                    <Search size={14} aria-hidden="true" />
-                    <input
-                      id="model-search-input"
-                      ref={searchRef}
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                      placeholder={`Search ${currentProvider.name} models...`}
-                    />
-                    {query && (
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        aria-label="Clear model search"
-                        onClick={() => setQuery("")}
-                      >
-                        <X size={13} aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
+          {efforts.length > 1 && (
+            <div className="mm-section">
+              <div className="mm-label">Effort</div>
+              <div className="mm-seg" role="radiogroup" aria-label="Effort">
+                {efforts.map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={v.id === activeModel}
+                    className={v.id === activeModel ? "on" : ""}
+                    onClick={() => void setProviderAndModel(provider.id, v.id)}
+                  >
+                    {v.effort}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
-                  {families.length > 2 && (
-                    <div className="family-filters" role="group" aria-label="Filter by family">
-                      {families.map((fam) => (
-                        <button
-                          key={fam}
-                          type="button"
-                          className={`filter-chip ${familyFilter === fam ? "on" : ""}`}
-                          onClick={() => setFamilyFilter(fam)}
-                        >
-                          {fam}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+          <div className="mm-section">
+            <div className="mm-label">Mode</div>
+            <div className="mm-seg" role="radiogroup" aria-label="Execution mode">
+              {MODES.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={chatMode === m.id}
+                  className={chatMode === m.id ? "on" : ""}
+                  title={m.desc}
+                  onClick={() => setChatMode(m.id)}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
 
-                <div className="model-list">
-                  {filteredModels.length === 0 ? (
-                    <div className="empty-state">
-                      No models match "{query}". Clear the search box to see all{" "}
-                      {currentProvider.models.length} models.
-                    </div>
-                  ) : (
-                    filteredModels.map((m) => {
-                      const isChosen =
-                        activeProvider === currentProvider.id && activeModel === m.id;
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          className={`model-card ${isChosen ? "chosen" : ""}`}
-                          onClick={async () => {
-                            await setProviderAndModel(currentProvider.id, m.id);
-                            setModelModalOpen(false);
-                          }}
-                        >
-                          <div className="model-card-main">
-                            <div className="model-card-title">
-                              <strong>{m.label}</strong>
-                              {isChosen && <Check size={14} aria-hidden="true" />}
-                            </div>
-                            <span className="model-card-id">{m.id}</span>
-                          </div>
-                          <div className="model-card-tags">
-                            {m.effort && <span className="tag">{m.effort}</span>}
-                            <span className="tag">{formatContext(m.contextLimit)}</span>
-                          </div>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-
-                <div className="policy-bar">
-                  <div className="policy-label">
-                    <ShieldCheck size={14} aria-hidden="true" />
-                    <span>Execution Mode</span>
-                  </div>
-                  <div className="policy-options" role="radiogroup" aria-label="Execution Mode">
-                    {MODES.map((mode) => (
-                      <button
-                        key={mode.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={chatMode === mode.id}
-                        className={`policy-btn ${chatMode === mode.id ? "on" : ""}`}
-                        onClick={() => setChatMode(mode.id)}
-                        title={mode.desc}
-                      >
-                        {mode.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </>
+          <div className="mm-foot">
+            {activeVariant && (
+              <span className="mm-ctx">{formatContext(activeVariant.contextLimit)} context window</span>
             )}
+            <span className="mm-current">
+              {provider.name} · {activeVariant?.label ?? activeModel}
+            </span>
+            <button type="button" className="mm-done" onClick={() => setModelModalOpen(false)}>
+              Done
+            </button>
           </div>
-        </div>
+        </>
+      )}
     </Modal>
   );
 }

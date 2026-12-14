@@ -7,9 +7,22 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/001_init.sql"),
     include_str!("migrations/002_workspace_ui.sql"),
     include_str!("migrations/003_archive.sql"),
+    include_str!("migrations/004_attachments.sql"),
+    include_str!("migrations/005_skills.sql"),
+    include_str!("migrations/006_runs_knowledge_skills.sql"),
+    include_str!("migrations/007_mcp_monitoring.sql"),
+    include_str!("migrations/008_compaction.sql"),
+    include_str!("migrations/009_tasks_endpoints.sql"),
+    include_str!("migrations/010_message_parts.sql"),
+    include_str!("migrations/011_plan_completion.sql"),
 ];
 
 pub struct Db(pub Mutex<Connection>);
+
+/// The schema this build writes.
+pub fn version() -> i64 {
+    MIGRATIONS.len() as i64
+}
 
 impl Db {
     pub fn open(path: &Path) -> AppResult<Self> {

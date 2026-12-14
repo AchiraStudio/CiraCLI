@@ -2,8 +2,9 @@ use super::service::{
     self, ChatMessage, Conversation, ConversationDetail, ConversationPatch, TrackedFile, WorkspaceStats,
 };
 use crate::app::errors::AppResult;
+use crate::attachments;
 use crate::database::Db;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 #[tauri::command]
 pub async fn conversation_list(db: State<'_, Db>, project_id: Option<String>) -> AppResult<Vec<Conversation>> {
@@ -27,7 +28,7 @@ pub async fn conversation_create(
         &provider,
         &model,
         &mode,
-        context_limit.unwrap_or(200_000),
+        context_limit.unwrap_or(1_000_000),
     )
 }
 
@@ -46,8 +47,65 @@ pub async fn conversation_update(
 }
 
 #[tauri::command]
-pub async fn conversation_delete(db: State<'_, Db>, id: String) -> AppResult<()> {
-    service::delete(&db.0.lock().unwrap(), &id)
+pub async fn conversation_fork(
+    db: State<'_, Db>,
+    conversation_id: String,
+    message_id: Option<String>,
+) -> AppResult<Conversation> {
+    service::fork(&db.0.lock().unwrap(), &conversation_id, message_id.as_deref())
+}
+
+#[tauri::command]
+pub async fn conversation_delete(app: AppHandle, db: State<'_, Db>, id: String) -> AppResult<()> {
+    let files = {
+        let conn = db.0.lock().unwrap();
+        let files = service::attachments_of(&conn, &id)?;
+        service::delete(&conn, &id)?;
+        service::unreferenced(&conn, files)?
+    };
+    if !files.is_empty()
+        && let Ok(root) = attachments::commands::root(&app)
+    {
+        attachments::service::remove(&root, &files);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn conversation_delete_message(app: AppHandle, db: State<'_, Db>, id: String) -> AppResult<()> {
+    let files = {
+        let conn = db.0.lock().unwrap();
+        let files = service::delete_message(&conn, &id)?;
+        service::unreferenced(&conn, files)?
+    };
+    if !files.is_empty()
+        && let Ok(root) = attachments::commands::root(&app)
+    {
+        attachments::service::remove(&root, &files);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn conversation_truncate_from(
+    app: AppHandle,
+    db: State<'_, Db>,
+    conversation_id: String,
+    message_id: String,
+    keep_attachments: Option<bool>,
+) -> AppResult<()> {
+    let files = {
+        let conn = db.0.lock().unwrap();
+        let files = service::truncate_from(&conn, &conversation_id, &message_id)?;
+        service::unreferenced(&conn, files)?
+    };
+    if !keep_attachments.unwrap_or(false)
+        && !files.is_empty()
+        && let Ok(root) = attachments::commands::root(&app)
+    {
+        attachments::service::remove(&root, &files);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -110,4 +168,14 @@ pub async fn workspace_stats(
     conversation_id: Option<String>,
 ) -> AppResult<WorkspaceStats> {
     service::workspace_stats(&db.0.lock().unwrap(), project_id.as_deref(), conversation_id.as_deref())
+}
+
+/// Lets the user correct what will be carried forward. Blank text drops the
+/// summary, so the whole history travels again.
+#[tauri::command]
+pub async fn conversation_set_summary(db: State<'_, Db>, conversation_id: String, summary: String) -> AppResult<()> {
+    let conn = db.0.lock().unwrap();
+    let upto = service::get(&conn, &conversation_id)?.summary_upto;
+    let summary = summary.trim();
+    service::set_summary(&conn, &conversation_id, summary, if summary.is_empty() { "" } else { &upto })
 }

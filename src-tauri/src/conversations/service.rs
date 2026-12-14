@@ -1,4 +1,6 @@
 use crate::app::errors::{AppError, AppResult};
+use crate::providers::timeline::Part;
+use crate::attachments::service::Attachment;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +19,13 @@ pub struct Conversation {
     pub message_count: i64,
     pub total_tokens: i64,
     pub archived: bool,
+    /// Running summary of compacted turns, and the last message it covers.
+    pub summary: String,
+    pub summary_upto: String,
+    /// Task role (`research`, `implement`, `review`), empty for ordinary chats.
+    pub role: String,
+    /// The task's git worktree, empty when it works in the project folder.
+    pub workdir: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -32,6 +41,9 @@ pub struct ChatMessage {
     pub output_tokens: i64,
     pub cost_usd: f64,
     pub created_at: String,
+    pub attachments: Vec<Attachment>,
+    /// Text and tool steps of a reply, in order. Empty for plain messages.
+    pub parts: Vec<Part>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -67,13 +79,37 @@ pub struct ConversationPatch {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ContextSourceItem {
+    pub label: String,
+    pub kind: String,
+    pub tokens: i64,
+    pub detail: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ContextBreakdown {
     pub used_tokens: i64,
     pub limit_tokens: i64,
     pub system_tokens: i64,
+    pub knowledge_tokens: i64,
+    pub skills_tokens: i64,
     pub history_tokens: i64,
     pub mcp_tokens: i64,
     pub files_tokens: i64,
+    pub reported_input_tokens: i64,
+    pub is_estimated: bool,
+    pub sources: Vec<ContextSourceItem>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderUsageStat {
+    pub provider: String,
+    pub messages: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cost_usd: f64,
 }
 
 #[derive(Debug, Serialize)]
@@ -87,6 +123,7 @@ pub struct WorkspaceStats {
     pub tracked_files_count: i64,
     pub active_mcp_count: i64,
     pub context: ContextBreakdown,
+    pub by_provider: Vec<ProviderUsageStat>,
 }
 
 fn map_conv(r: &Row) -> rusqlite::Result<Conversation> {
@@ -103,6 +140,10 @@ fn map_conv(r: &Row) -> rusqlite::Result<Conversation> {
         message_count: r.get(9)?,
         total_tokens: r.get(10)?,
         archived: r.get(11)?,
+        summary: r.get(12)?,
+        summary_upto: r.get(13)?,
+        role: r.get(14)?,
+        workdir: r.get(15)?,
     })
 }
 
@@ -118,6 +159,8 @@ fn map_msg(r: &Row) -> rusqlite::Result<ChatMessage> {
         output_tokens: r.get(7)?,
         cost_usd: r.get(8)?,
         created_at: r.get(9)?,
+        attachments: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default(),
+        parts: serde_json::from_str(&r.get::<_, String>(11)?).unwrap_or_default(),
     })
 }
 
@@ -138,7 +181,7 @@ SELECT c.id, c.project_id, c.title, c.provider, c.model, c.mode, c.context_limit
        c.created_at, c.updated_at,
        COALESCE((SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id), 0),
        COALESCE((SELECT SUM(m.input_tokens + m.output_tokens) FROM messages m WHERE m.conversation_id = c.id), 0),
-       c.archived
+       c.archived, c.summary, c.summary_upto, c.role, c.workdir
 FROM conversations c";
 
 /// `None` lists general chats (the ones with no project), not every chat.
@@ -176,7 +219,7 @@ pub fn create(
 pub fn get_detail(conn: &Connection, id: &str) -> AppResult<ConversationDetail> {
     let conversation = get(conn, id)?;
     let mut msg_stmt = conn.prepare(
-        "SELECT id, conversation_id, role, content, provider, model, input_tokens, output_tokens, cost_usd, created_at
+        "SELECT id, conversation_id, role, content, provider, model, input_tokens, output_tokens, cost_usd, created_at, attachments, parts
          FROM messages WHERE conversation_id = ?1 ORDER BY created_at ASC, rowid ASC",
     )?;
     let messages = msg_stmt.query_map([id], map_msg)?.collect::<Result<Vec<_>, _>>()?;
@@ -220,13 +263,87 @@ pub fn update(conn: &Connection, id: &str, patch: ConversationPatch) -> AppResul
     get(conn, id)
 }
 
+pub fn set_summary(conn: &Connection, id: &str, summary: &str, upto: &str) -> AppResult<()> {
+    conn.execute(
+        "UPDATE conversations SET summary = ?2, summary_upto = ?3 WHERE id = ?1",
+        params![id, summary, upto],
+    )?;
+    Ok(())
+}
+
+/// A summary that covers a message being removed would keep what the user deleted.
+fn drop_summary_covering(conn: &Connection, message_id: &str) -> AppResult<()> {
+    conn.execute(
+        "UPDATE conversations SET summary = '', summary_upto = ''
+         WHERE id = (SELECT conversation_id FROM messages WHERE id = ?1)
+           AND (SELECT rowid FROM messages WHERE id = ?1)
+               <= (SELECT rowid FROM messages WHERE id = conversations.summary_upto)",
+        [message_id],
+    )?;
+    Ok(())
+}
+
 pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
     conn.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
     Ok(())
 }
 
+/// The files no remaining message points at, so deleting them loses nothing.
+pub fn unreferenced(conn: &Connection, files: Vec<Attachment>) -> AppResult<Vec<Attachment>> {
+    let mut used = conn.prepare("SELECT 1 FROM messages WHERE instr(attachments, ?1) > 0 LIMIT 1")?;
+    let mut free = Vec::new();
+    for file in files {
+        // Match the path as it is written in the stored JSON.
+        let quoted = serde_json::to_string(&file.path).map_err(|e| AppError::Internal(e.to_string()))?;
+        if !used.exists([quoted])? {
+            free.push(file);
+        }
+    }
+    Ok(free)
+}
+
+/// A new chat holding this one's messages, up to and including `message_id`
+/// (all of them when there is none). The original is left as it was.
+pub fn fork(conn: &Connection, conversation_id: &str, message_id: Option<&str>) -> AppResult<Conversation> {
+    let source = get(conn, conversation_id)?;
+    let last: i64 = match message_id {
+        Some(id) => conn.query_row(
+            "SELECT rowid FROM messages WHERE id = ?1 AND conversation_id = ?2",
+            params![id, conversation_id],
+            |r| r.get(0),
+        )?,
+        None => i64::MAX,
+    };
+    let copy = create(
+        conn,
+        source.project_id.as_deref(),
+        Some(&format!("{} (copy)", source.title)),
+        &source.provider,
+        &source.model,
+        &source.mode,
+        source.context_limit,
+    )?;
+    conn.execute(
+        "INSERT INTO messages (id, conversation_id, role, content, provider, model, input_tokens, output_tokens,
+                               cost_usd, created_at, attachments, parts)
+         SELECT lower(hex(randomblob(16))), ?1, role, content, provider, model, input_tokens, output_tokens,
+                cost_usd, created_at, attachments, parts
+         FROM messages WHERE conversation_id = ?2 AND rowid <= ?3 ORDER BY rowid",
+        params![copy.id, conversation_id, last],
+    )?;
+    get(conn, &copy.id)
+}
+
 pub fn estimate_tokens(text: &str) -> i64 {
     ((text.chars().count() as f64) / 3.8).ceil() as i64
+}
+
+pub fn set_parts(conn: &Connection, message_id: &str, parts: &[Part]) -> AppResult<()> {
+    conn.execute(
+        "UPDATE messages SET parts = ?2 WHERE id = ?1",
+        params![message_id, serde_json::to_string(parts).unwrap_or_default()],
+    )?;
+    Ok(())
 }
 
 pub fn add_message(
@@ -261,7 +378,7 @@ pub fn add_message(
         [conversation_id],
     )?;
     conn.query_row(
-        "SELECT id, conversation_id, role, content, provider, model, input_tokens, output_tokens, cost_usd, created_at
+        "SELECT id, conversation_id, role, content, provider, model, input_tokens, output_tokens, cost_usd, created_at, attachments, parts
          FROM messages WHERE id = ?1",
         [&id],
         map_msg,
@@ -269,16 +386,27 @@ pub fn add_message(
     .map_err(Into::into)
 }
 
-const HISTORY_PER_MESSAGE: usize = 4_000;
+/// Only a runaway single message is clipped; long chats are handled by compaction.
+const HISTORY_PER_MESSAGE: usize = 60_000;
 
 /// Builds the text handed to a CLI. Each CLI run is a fresh process, so project
 /// instructions and the newest earlier messages (up to `history_budget` chars)
 /// travel with the request. That also carries a chat across a provider switch.
-pub fn compose_prompt(instructions: &str, history: &[ChatMessage], prompt: &str, history_budget: usize) -> String {
+pub fn compose_prompt(
+    instructions: &str,
+    summary: &str,
+    history: &[ChatMessage],
+    prompt: &str,
+    history_budget: usize,
+) -> String {
     let mut used = 0;
     let mut turns = Vec::new();
     for m in history.iter().rev() {
-        let body: String = m.content.trim().chars().take(HISTORY_PER_MESSAGE).collect();
+        let mut body: String = m.content.trim().chars().take(HISTORY_PER_MESSAGE).collect();
+        if !m.attachments.is_empty() {
+            let paths: Vec<&str> = m.attachments.iter().map(|a| a.path.as_str()).collect();
+            body.push_str(&format!("\n[Files: {}]", paths.join(", ")));
+        }
         let who = if m.role == "user" { "User" } else { "Assistant" };
         let turn = format!("{who}: {body}");
         let len = turn.chars().count();
@@ -294,6 +422,10 @@ pub fn compose_prompt(instructions: &str, history: &[ChatMessage], prompt: &str,
     if !instructions.trim().is_empty() {
         parts.push(format!("Project instructions:\n{}", instructions.trim()));
     }
+    if !summary.trim().is_empty() {
+        let clipped: String = summary.trim().chars().take(history_budget.max(1_000)).collect();
+        parts.push(format!("Summary of the earlier conversation:\n{clipped}"));
+    }
     if !turns.is_empty() {
         parts.push(format!("Earlier in this conversation:\n{}", turns.join("\n\n")));
     }
@@ -302,6 +434,63 @@ pub fn compose_prompt(instructions: &str, history: &[ChatMessage], prompt: &str,
     }
     parts.push(format!("User request:\n{prompt}"));
     parts.join("\n\n")
+}
+
+pub fn set_attachments(conn: &Connection, message_id: &str, attachments: &[Attachment]) -> AppResult<()> {
+    let json = serde_json::to_string(attachments).map_err(|e| AppError::Internal(e.to_string()))?;
+    conn.execute("UPDATE messages SET attachments = ?2 WHERE id = ?1", params![message_id, json])?;
+    Ok(())
+}
+
+/// Every file attached to any message of a conversation.
+pub fn attachments_of(conn: &Connection, conversation_id: &str) -> AppResult<Vec<Attachment>> {
+    let mut s = conn.prepare("SELECT attachments FROM messages WHERE conversation_id = ?1")?;
+    let rows = s.query_map([conversation_id], |r| r.get::<_, String>(0))?;
+    let mut all = Vec::new();
+    for json in rows {
+        all.extend(serde_json::from_str::<Vec<Attachment>>(&json?).unwrap_or_default());
+    }
+    Ok(all)
+}
+
+pub fn delete_message(conn: &Connection, message_id: &str) -> AppResult<Vec<Attachment>> {
+    let json: Option<String> = conn
+        .query_row("SELECT attachments FROM messages WHERE id = ?1", [message_id], |r| r.get(0))
+        .optional()?;
+    let atts = json
+        .and_then(|j| serde_json::from_str::<Vec<Attachment>>(&j).ok())
+        .unwrap_or_default();
+    drop_summary_covering(conn, message_id)?;
+    conn.execute("DELETE FROM messages WHERE id = ?1", [message_id])?;
+    Ok(atts)
+}
+
+/// Deletes `message_id` and every subsequent message in the same conversation.
+pub fn truncate_from(conn: &Connection, conversation_id: &str, message_id: &str) -> AppResult<Vec<Attachment>> {
+    let target_rowid: Option<i64> = conn
+        .query_row(
+            "SELECT rowid FROM messages WHERE id = ?1 AND conversation_id = ?2",
+            params![message_id, conversation_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(rid) = target_rowid else {
+        return Ok(Vec::new());
+    };
+    let mut s = conn.prepare(
+        "SELECT attachments FROM messages WHERE conversation_id = ?1 AND rowid >= ?2",
+    )?;
+    let rows = s.query_map(params![conversation_id, rid], |r| r.get::<_, String>(0))?;
+    let mut all = Vec::new();
+    for json in rows {
+        all.extend(serde_json::from_str::<Vec<Attachment>>(&json?).unwrap_or_default());
+    }
+    drop_summary_covering(conn, message_id)?;
+    conn.execute(
+        "DELETE FROM messages WHERE conversation_id = ?1 AND rowid >= ?2",
+        params![conversation_id, rid],
+    )?;
+    Ok(all)
 }
 
 pub fn track_file(
@@ -372,31 +561,154 @@ pub fn workspace_stats(conn: &Connection, project_id: Option<&str>, conversation
             .unwrap_or(0),
         None => 0,
     };
+    let (knowledge_count, knowledge_chars): (i64, i64) = match project_id {
+        Some(pid) => conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(LENGTH(title) + LENGTH(content)), 0)
+             FROM project_knowledge WHERE project_id = ?1 AND pinned = 1",
+            [pid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?,
+        None => (0, 0),
+    };
+    let (active_skills_count, skills_chars): (i64, i64) = conn.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(LENGTH(instructions) + LENGTH(description)), 0)
+         FROM skills WHERE enabled = 1 AND (scope = 'global' OR (?1 IS NOT NULL AND project_id = ?1))",
+        [project_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+
     let system_tokens = 1400 + (instructions_chars / 4);
+    let knowledge_tokens = knowledge_chars / 4;
+    // Matches progressive disclosure in skills/sync.rs: small sets inline, large sets use a compact index.
+    let skills_indexed = active_skills_count > 3 || skills_chars > 2400;
+    let skills_tokens = if active_skills_count == 0 {
+        0
+    } else if !skills_indexed {
+        skills_chars / 4
+    } else {
+        (active_skills_count.min(40) * 28).min(950)
+    };
     let mcp_tokens = active_mcp_count * 680;
 
-    let (limit_tokens, history_tokens, files_tokens): (i64, i64, i64) = match conversation_id {
-        Some(cid) => {
-            let limit: i64 = conn
-                .query_row("SELECT context_limit FROM conversations WHERE id = ?1", [cid], |r| r.get(0))
-                .optional()?
-                .unwrap_or(200_000);
-            let hist_chars: i64 = conn.query_row(
-                "SELECT COALESCE(SUM(LENGTH(content)), 0) FROM messages WHERE conversation_id = ?1",
-                [cid],
-                |r| r.get(0),
-            )?;
-            let f_bytes: i64 = conn.query_row(
-                "SELECT COALESCE(SUM(MIN(size_bytes, 16000)), 0) FROM conversation_files WHERE conversation_id = ?1",
-                [cid],
-                |r| r.get(0),
-            )?;
-            (limit, (hist_chars / 4).max(0), (f_bytes / 4).max(0))
-        }
-        None => (200_000, 0, 0),
-    };
+    let (limit_tokens, history_tokens, files_tokens, conv_msg_count, reported_input_tokens): (i64, i64, i64, i64, i64) =
+        match conversation_id {
+            Some(cid) => {
+                let limit: i64 = conn
+                    .query_row("SELECT context_limit FROM conversations WHERE id = ?1", [cid], |r| r.get(0))
+                    .optional()?
+                    .unwrap_or(1_000_000)
+                    .max(1_000_000);
+                let (m_count, hist_chars): (i64, i64) = conn.query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(LENGTH(m.content)), 0) + LENGTH(c.summary)
+                     FROM conversations c
+                     LEFT JOIN messages m ON m.conversation_id = c.id AND m.rowid >
+                          COALESCE((SELECT rowid FROM messages WHERE id = c.summary_upto), 0)
+                     WHERE c.id = ?1",
+                    [cid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let f_bytes: i64 = conn.query_row(
+                    "SELECT COALESCE(SUM(MIN(size_bytes, 16000)), 0) FROM conversation_files WHERE conversation_id = ?1",
+                    [cid],
+                    |r| r.get(0),
+                )?;
+                let last_reported: i64 = conn
+                    .query_row(
+                        "SELECT input_tokens FROM messages
+                         WHERE conversation_id = ?1 AND role = 'assistant' AND input_tokens > 0
+                         ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                        [cid],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or(0);
+                (limit, (hist_chars / 4).max(0), (f_bytes / 4).max(0), m_count, last_reported)
+            }
+            None => (1_000_000, 0, 0, 0, 0),
+        };
 
-    let used_tokens = (system_tokens + mcp_tokens + history_tokens + files_tokens).min(limit_tokens);
+    let estimated_total =
+        (system_tokens + knowledge_tokens + skills_tokens + mcp_tokens + history_tokens + files_tokens)
+            .min(limit_tokens);
+    // What a CLI reports sums every step of its tool loop, so it is not the size
+    // of the context. It is shown next to the estimate, never instead of it.
+    let is_estimated = true;
+    let used_tokens = estimated_total;
+
+    let mut sources = Vec::new();
+    sources.push(ContextSourceItem {
+        label: "System & instructions".into(),
+        kind: "sys".into(),
+        tokens: system_tokens,
+        detail: if instructions_chars > 0 {
+            format!("Base prompt + {} chars project instructions", instructions_chars)
+        } else {
+            "Base CLI system prompt (est.)".into()
+        },
+    });
+    if knowledge_tokens > 0 {
+        sources.push(ContextSourceItem {
+            label: "Project intelligence".into(),
+            kind: "sys".into(),
+            tokens: knowledge_tokens,
+            detail: format!("{knowledge_count} pinned note{}", if knowledge_count == 1 { "" } else { "s" }),
+        });
+    }
+    if skills_tokens > 0 {
+        sources.push(ContextSourceItem {
+            label: "Active skills".into(),
+            kind: "mcp".into(),
+            tokens: skills_tokens,
+            detail: if skills_indexed {
+                format!("{active_skills_count} enabled skills (compact on-demand index)")
+            } else {
+                format!("{active_skills_count} enabled skill{}", if active_skills_count == 1 { "" } else { "s" })
+            },
+        });
+    }
+    if mcp_tokens > 0 {
+        sources.push(ContextSourceItem {
+            label: "MCP schemas".into(),
+            kind: "mcp".into(),
+            tokens: mcp_tokens,
+            detail: format!("{active_mcp_count} active server{} (~680 tok each est.)", if active_mcp_count == 1 { "" } else { "s" }),
+        });
+    }
+    if history_tokens > 0 {
+        sources.push(ContextSourceItem {
+            label: "Conversation".into(),
+            kind: "hist".into(),
+            tokens: history_tokens,
+            detail: format!("{conv_msg_count} message{}", if conv_msg_count == 1 { "" } else { "s" }),
+        });
+    }
+    if files_tokens > 0 {
+        sources.push(ContextSourceItem {
+            label: "Tracked files".into(),
+            kind: "files".into(),
+            tokens: files_tokens,
+            detail: format!("{tracked_files_count} file{}", if tracked_files_count == 1 { "" } else { "s" }),
+        });
+    }
+
+    let mut prov_stmt = conn.prepare(
+        "SELECT m.provider, COUNT(*), COALESCE(SUM(m.input_tokens),0), COALESCE(SUM(m.output_tokens),0), COALESCE(SUM(m.cost_usd),0.0)
+         FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE c.project_id IS ?1 AND m.provider != ''
+         GROUP BY m.provider
+         ORDER BY SUM(m.input_tokens + m.output_tokens) DESC",
+    )?;
+    let by_provider = prov_stmt
+        .query_map([project_id], |r| {
+            Ok(ProviderUsageStat {
+                provider: r.get(0)?,
+                messages: r.get(1)?,
+                input_tokens: r.get(2)?,
+                output_tokens: r.get(3)?,
+                cost_usd: r.get(4)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
 
     Ok(WorkspaceStats {
         total_conversations,
@@ -410,10 +722,16 @@ pub fn workspace_stats(conn: &Connection, project_id: Option<&str>, conversation
             used_tokens,
             limit_tokens,
             system_tokens,
+            knowledge_tokens,
+            skills_tokens,
             history_tokens,
             mcp_tokens,
             files_tokens,
+            reported_input_tokens,
+            is_estimated,
+            sources,
         },
+        by_provider,
     })
 }
 
@@ -425,7 +743,7 @@ mod tests {
     #[test]
     fn conversation_auto_titles_and_tracks_stats() {
         let conn = open_memory();
-        let c = create(&conn, None, None, "claude_code", "sonnet", "chat", 200_000).unwrap();
+        let c = create(&conn, None, None, "claude_code", "sonnet", "chat", 1_000_000).unwrap();
         assert_eq!(c.title, "New chat");
 
         add_message(&conn, &c.id, "user", "Build liquid glass sidebar UI", "claude_code", "sonnet", 42, 0, 0.0).unwrap();
@@ -470,13 +788,14 @@ mod tests {
         }
         let history = get_detail(&conn, &c.id).unwrap().messages;
 
-        assert_eq!(compose_prompt("", &[], "hi", 1_000), "hi");
-        let full = compose_prompt("Use tabs.", &history, "and now?", 1_000);
+        assert_eq!(compose_prompt("", "", &[], "hi", 1_000), "hi");
+        let full = compose_prompt("Use tabs.", "Chose SQLite.", &history, "and now?", 1_000);
+        assert!(full.contains("Summary of the earlier conversation:\nChose SQLite."));
         assert!(full.starts_with("Project instructions:\nUse tabs."));
         assert!(full.contains("User: oldest question"));
         assert!(full.ends_with("User request:\nand now?"));
 
-        let tight = compose_prompt("", &history, "and now?", 45);
+        let tight = compose_prompt("", "", &history, "and now?", 45);
         assert!(tight.contains("latest question"));
         assert!(!tight.contains("oldest question"));
     }

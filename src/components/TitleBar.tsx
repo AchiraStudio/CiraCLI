@@ -4,43 +4,20 @@ import { motion } from "motion/react";
 import {
   ChevronsUpDown,
   FolderGit2,
-  FolderTree,
   MessageSquare,
   Moon,
   PanelLeft,
   PanelRight,
-  Plug,
   Sun,
-  TerminalSquare,
 } from "lucide-react";
-import { CenterView, useStore } from "../store";
+import { usePick } from "../store";
 import { spring } from "../ui/motion";
 
 const win = getCurrentWindow();
 
-const NAV_ITEMS: { id: CenterView; label: string; Icon: typeof MessageSquare }[] = [
-  { id: "chat", label: "Chat", Icon: MessageSquare },
-  { id: "files", label: "Files", Icon: FolderTree },
-  { id: "terminal", label: "Terminal", Icon: TerminalSquare },
-  { id: "mcp", label: "MCP Hub", Icon: Plug },
-];
-
 export default function TitleBar() {
   const [maximized, setMaximized] = useState(false);
-  const {
-    projects,
-    selectedProjectId,
-    centerView,
-    setCenterView,
-    leftOpen,
-    rightOpen,
-    toggleLeft,
-    toggleRight,
-    mcpServers,
-    setPalette,
-    theme,
-    toggleTheme,
-  } = useStore();
+  const { projects, selectedProjectId, leftOpen, rightOpen, toggleLeft, toggleRight, setPalette, theme, toggleTheme } = usePick("projects", "selectedProjectId", "leftOpen", "rightOpen", "toggleLeft", "toggleRight", "setPalette", "theme", "toggleTheme");
 
   useEffect(() => {
     const sync = () => win.isMaximized().then(setMaximized);
@@ -52,7 +29,6 @@ export default function TitleBar() {
   }, []);
 
   const project = projects.find((p) => p.id === selectedProjectId);
-  const activeMcps = mcpServers.filter((m) => m.enabled).length;
   const themeLabel = theme === "light" ? "Switch to dark mode" : "Switch to light mode";
 
   return (
@@ -70,9 +46,7 @@ export default function TitleBar() {
         </button>
 
         <div className="titlebar-brand" data-tauri-drag-region>
-          <span className="brand-mark" aria-hidden="true" data-tauri-drag-region>
-            C
-          </span>
+          <img className="brand-mark" src="/icon.png" alt="" aria-hidden="true" draggable={false} data-tauri-drag-region />
           <span className="brand-name" data-tauri-drag-region>
             CiraCLI
           </span>
@@ -99,23 +73,7 @@ export default function TitleBar() {
         </button>
       </div>
 
-      <nav className="titlebar-center" aria-label="Views">
-        {NAV_ITEMS.map(({ id, label, Icon }) => (
-          <button
-            key={id}
-            type="button"
-            className={centerView === id ? "seg-btn on" : "seg-btn"}
-            aria-current={centerView === id ? "page" : undefined}
-            aria-label={label}
-            onClick={() => setCenterView(id)}
-          >
-            {centerView === id && <motion.span layoutId="nav-pill" className="seg-pill" transition={spring} />}
-            <Icon size={13} aria-hidden="true" />
-            <span className="seg-label">{label}</span>
-            {id === "mcp" && activeMcps > 0 && <span className="seg-badge">{activeMcps}</span>}
-          </button>
-        ))}
-      </nav>
+      <div className="titlebar-spacer" data-tauri-drag-region />
 
       <div className="titlebar-right" data-tauri-drag-region>
         <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={themeLabel} title={themeLabel}>

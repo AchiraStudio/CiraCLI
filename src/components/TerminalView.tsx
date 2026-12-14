@@ -24,6 +24,32 @@ const TERM_THEMES = {
   },
 };
 
+/** Live terminals, so the toolbar can act on the one being shown. */
+export const terminals = new Map<string, Terminal>();
+
+export async function pasteInto(term: Terminal) {
+  term.paste(await navigator.clipboard.readText());
+  term.focus();
+}
+
+/** Selects the next or previous line holding `query`, wrapping round the buffer. */
+export function findInTerminal(term: Terminal, query: string, backwards: boolean) {
+  const buffer = term.buffer.active;
+  const needle = query.toLowerCase();
+  if (!needle) return false;
+  const from = term.getSelectionPosition()?.start.y ?? (backwards ? buffer.length : -1);
+  const step = backwards ? -1 : 1;
+  for (let i = 1; i <= buffer.length; i++) {
+    const row = (((from + step * i) % buffer.length) + buffer.length) % buffer.length;
+    const column = buffer.getLine(row)?.translateToString(true).toLowerCase().indexOf(needle) ?? -1;
+    if (column < 0) continue;
+    term.select(column, row, query.length);
+    term.scrollToLine(Math.max(0, row - Math.floor(term.rows / 2)));
+    return true;
+  }
+  return false;
+}
+
 interface Props {
   id: string;
   active: boolean;
@@ -49,6 +75,23 @@ export default function TerminalView({ id, active, onExit }: Props) {
     f.fit();
     term.current = t;
     fit.current = f;
+    terminals.set(id, t);
+    // Ctrl+C belongs to the shell, so copy and paste take Shift as well.
+    t.attachCustomKeyEventHandler((event) => {
+      if (event.type !== "keydown" || !event.ctrlKey || !event.shiftKey) return true;
+      if (event.code === "KeyC") {
+        const selection = t.getSelection();
+        if (selection) void navigator.clipboard.writeText(selection);
+        event.preventDefault();
+        return false;
+      }
+      if (event.code === "KeyV") {
+        void pasteInto(t).catch(() => {});
+        event.preventDefault();
+        return false;
+      }
+      return true;
+    });
 
     let disposed = false;
     let lastSeq = 0;
@@ -97,6 +140,7 @@ export default function TerminalView({ id, active, onExit }: Props) {
       data.dispose();
       resize.dispose();
       unlisten.forEach((u) => u());
+      terminals.delete(id);
       t.dispose();
     };
   }, [id, onExit]);

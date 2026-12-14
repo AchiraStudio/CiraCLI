@@ -5,22 +5,35 @@ import {
   ArchiveRestore,
   Check,
   ChevronRight,
-  FolderGit2,
+  Cpu,
+  ListTodo,
   FolderPlus,
   MessageSquare,
   Pencil,
   Pin,
+  Plug,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 import { Conversation, Project } from "../api";
-import { useStore } from "../store";
+import { usePick } from "../store";
 import { shortProvider } from "../labels";
 import { listItem, spring } from "../ui/motion";
 
 const DAY = 86_400_000;
+
+function timeAgo(iso: string) {
+  const at = new Date(iso.includes("T") ? iso : iso.replace(" ", "T") + "Z").getTime();
+  if (Number.isNaN(at)) return "";
+  const minutes = Math.floor((Date.now() - at) / 60_000);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;
+  return `${Math.floor(minutes / 1440)}d`;
+}
 
 function groupByDay(chats: Conversation[]) {
   const today = new Date();
@@ -65,31 +78,26 @@ function Confirm({ text, action, onYes, onNo }: { text: string; action: string; 
 }
 
 export default function LeftBar() {
-  const {
-    bootstrapping,
-    loadingChats,
-    projects,
-    selectedProjectId,
-    openFolder,
-    selectProject,
-    updateProject,
-    removeProject,
-    conversations,
-    selectedConversationId,
-    runningId,
-    newChat,
-    selectConversation,
-    renameConversation,
-    archiveConversation,
-    deleteConversation,
-    setPalette,
-  } = useStore();
+  const { bootstrapping, loadingChats, projects, selectedProjectId, openFolder, selectProject, updateProject, removeProject, conversations, selectedConversationId, activeRuns, newChat, selectConversation, renameConversation, archiveConversation, deleteConversation, setPalette, setCenterView, providers, mcpServers, skills, setNewTaskOpen } = usePick("bootstrapping", "loadingChats", "projects", "selectedProjectId", "openFolder", "selectProject", "updateProject", "removeProject", "conversations", "selectedConversationId", "activeRuns", "newChat", "selectConversation", "renameConversation", "archiveConversation", "deleteConversation", "setPalette", "setCenterView", "providers", "mcpServers", "skills", "setNewTaskOpen");
 
   const [query, setQuery] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
+  const [showProjects, setShowProjects] = useState(() => {
+    try {
+      return localStorage.getItem("ciracli.showProjects") !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const toggleProjects = () => {
+    try {
+      localStorage.setItem("ciracli.showProjects", showProjects ? "0" : "1");
+    } catch {}
+    setShowProjects(!showProjects);
+  };
   const q = query.trim().toLowerCase();
 
   const project = projects.find((p) => p.id === selectedProjectId);
@@ -101,6 +109,9 @@ export default function LeftBar() {
   );
   const live = matching.filter((c) => !c.archived);
   const archived = matching.filter((c) => c.archived);
+  const installedCount = providers.filter((p) => p.installed).length;
+  const activeMcps = mcpServers.filter((s) => s.enabled).length;
+  const activeSkills = skills.filter((s) => s.enabled).length;
 
   async function commitRename(id: string) {
     if (editTitle.trim()) await renameConversation(id, editTitle);
@@ -126,8 +137,10 @@ export default function LeftBar() {
             aria-current={p.id === selectedProjectId || undefined}
             title={p.root}
           >
-            <span className="chat-row-top">
-              <FolderGit2 size={13} aria-hidden="true" className="row-icon" />
+            <span className="ws-row">
+              <span className="ws-avatar" aria-hidden="true">
+                {p.name.slice(0, 1).toUpperCase()}
+              </span>
               <span className="mod-row-title">{p.name}</span>
             </span>
           </button>
@@ -194,12 +207,19 @@ export default function LeftBar() {
             className="mod-row-main"
             onClick={() => selectConversation(c.id)}
             aria-current={c.id === selectedConversationId || undefined}
-            title={c.title}
+            title={`${c.title}\n${shortProvider(c.provider)}, ${c.messageCount} messages`}
           >
-            <span className="mod-row-title">{c.title}</span>
-            <span className="chat-row-meta">
-              <span>{shortProvider(c.provider)}</span>
-              <span>{c.id === runningId ? "working..." : `${c.messageCount} messages`}</span>
+            <span className="chat-row-top">
+              <span className="mod-row-title">{c.title}</span>
+              {c.role && <span className="chat-role">{c.role}</span>}
+              {activeRuns[c.id] ? (
+                <span className="chat-when">
+                  <i className="run-dot running" aria-hidden="true" />
+                  <span className="sr-only">running</span>
+                </span>
+              ) : (
+                <span className="chat-when">{timeAgo(c.updatedAt)}</span>
+              )}
             </span>
           </button>
           <div className="mod-row-actions">
@@ -251,11 +271,23 @@ export default function LeftBar() {
   return (
     <aside className="left-bar" aria-label="Workspaces and chats">
       <div className="left-top">
-        <button type="button" className="new-chat-btn" onClick={newChat}>
-          <Plus size={15} aria-hidden="true" />
-          <span>New chat</span>
-          <kbd>Ctrl N</kbd>
-        </button>
+        <div className="new-row">
+          <button type="button" className="new-chat-btn" onClick={newChat} title="New chat (Ctrl+N)">
+            <Plus size={15} aria-hidden="true" />
+            <span>New chat</span>
+          </button>
+          {project && (
+            <button
+              type="button"
+              className="new-task-btn"
+              onClick={() => setNewTaskOpen(true)}
+              title="New agent task: research, implement or review"
+              aria-label="New agent task"
+            >
+              <ListTodo size={15} aria-hidden="true" />
+            </button>
+          )}
+        </div>
 
         <div className="search-field">
           <label htmlFor="left-search" className="sr-only">
@@ -263,9 +295,18 @@ export default function LeftBar() {
           </label>
           <Search size={13} aria-hidden="true" className="muted-icon" />
           <input id="left-search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter" />
-          {query && (
+          {query ? (
             <button type="button" className="mini-icon" onClick={() => setQuery("")} aria-label="Clear filter">
               <X size={12} aria-hidden="true" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="kbd-btn"
+              onClick={() => setPalette("all")}
+              title="Command palette (Ctrl+K)"
+            >
+              <kbd>Ctrl K</kbd>
             </button>
           )}
         </div>
@@ -274,10 +315,21 @@ export default function LeftBar() {
       <div className="left-scroll">
         <section className="side-section">
           <div className="module-head">
-            <h2 className="module-title">Workspaces</h2>
-            <button type="button" className="chip-btn" onClick={openFolder} title="Open a folder as a project">
-              <FolderPlus size={12} aria-hidden="true" />
-              <span>Open</span>
+            <h2 className="module-title">
+              <button type="button" className="section-toggle" onClick={toggleProjects} aria-expanded={showProjects || Boolean(q)}>
+                <ChevronRight size={12} aria-hidden="true" className={showProjects || q ? "acc-chev open" : "acc-chev"} />
+                Workspaces
+                <span className="section-count">{projects.length}</span>
+              </button>
+            </h2>
+            <button
+              type="button"
+              className="mini-icon"
+              onClick={openFolder}
+              title="Open a folder as a project"
+              aria-label="Open a folder as a project"
+            >
+              <FolderPlus size={14} aria-hidden="true" />
             </button>
           </div>
 
@@ -291,15 +343,20 @@ export default function LeftBar() {
                   onClick={() => selectProject(null)}
                   aria-current={selectedProjectId === null || undefined}
                 >
-                  <span className="chat-row-top">
-                    <MessageSquare size={13} aria-hidden="true" className="row-icon" />
+                  <span className="ws-row">
+                    <span className="ws-avatar" aria-hidden="true">
+                      <MessageSquare size={12} />
+                    </span>
                     <span className="mod-row-title">General chat</span>
-                    <span className="popover-tag">no folder</span>
                   </span>
                 </button>
               </div>
             </li>
-            <AnimatePresence initial={false}>{shownProjects.map(projectRow)}</AnimatePresence>
+            <AnimatePresence initial={false}>
+              {shownProjects
+                .filter((p) => showProjects || q || p.id === selectedProjectId)
+                .map(projectRow)}
+            </AnimatePresence>
           </ul>
           {bootstrapping
             ? skeleton
@@ -353,11 +410,20 @@ export default function LeftBar() {
         </section>
       </div>
 
-      <button type="button" className="palette-launch" onClick={() => setPalette("all")}>
-        <Search size={13} aria-hidden="true" />
-        <span>Search everything</span>
-        <kbd>Ctrl K</kbd>
-      </button>
+      <nav className="side-footer side-nav" aria-label="Tools">
+        <button type="button" onClick={() => setCenterView("mcp")} title={`${activeMcps} MCP servers enabled`}>
+          <Plug size={14} aria-hidden="true" />
+          MCP
+        </button>
+        <button type="button" onClick={() => setCenterView("skills")} title={`${activeSkills} skills enabled`}>
+          <Sparkles size={14} aria-hidden="true" />
+          Skills
+        </button>
+        <button type="button" onClick={() => setCenterView("models")} title={`${installedCount} agents ready`}>
+          <Cpu size={14} aria-hidden="true" />
+          Models
+        </button>
+      </nav>
     </aside>
   );
 }
