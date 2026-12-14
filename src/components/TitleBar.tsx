@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { motion } from "motion/react";
 import {
@@ -28,6 +29,16 @@ export default function TitleBar() {
     return () => {
       unlisten.then((fn) => fn());
     };
+  }, []);
+
+  // Capture phase on `window`, so this runs before Tauri starts the drag.
+  useEffect(() => {
+    if (isRemote) return;
+    const reset = (e: MouseEvent) => {
+      if (e.button === 0 && (e.target as Element).hasAttribute?.("data-tauri-drag-region")) void invoke("window_drag_reset");
+    };
+    window.addEventListener("mousedown", reset, true);
+    return () => window.removeEventListener("mousedown", reset, true);
   }, []);
 
   const project = projects.find((p) => p.id === selectedProjectId);

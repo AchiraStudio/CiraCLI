@@ -3109,3 +3109,5 @@ select option {
   background: var(--raised); color: var(--text); border: 1px solid var(--border); border-radius: 999px; box-shadow: var(--shadow-overlay);
 }
 html[data-remote] .shell { height: 100dvh; }
+/* A long equation scrolls on its own, not the whole chat. */
+.md .katex-display { overflow-x: auto; overflow-y: hidden; padding: 2px 0; }

@@ -1,6 +1,10 @@
 import { isValidElement, memo, ReactNode, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
+import { normalizeMath } from "../math";
 import { AnimatePresence } from "motion/react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Check, ChevronDown, ChevronUp, Copy, Image as ImageIcon, Maximize2 } from "lucide-react";
@@ -149,7 +153,8 @@ export default memo(function Markdown({
   return (
     <div className="md">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[rehypeKatex]}
         components={{
           pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
           // Its own box, so a wide table can use more than the text column.
@@ -181,7 +186,7 @@ export default memo(function Markdown({
           ),
         }}
       >
-        {text}
+        {normalizeMath(text)}
       </ReactMarkdown>
 
       <AnimatePresence>

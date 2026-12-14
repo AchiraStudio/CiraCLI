@@ -304,6 +304,15 @@ pub fn set_session(conn: &Connection, id: &str, s: &Session, context_window: i64
     Ok(())
 }
 
+/// Saves the session after a run. A run stopped before the CLI reported any
+/// usage says nothing about the size, so the last measurement stands.
+pub fn save_run_session(conn: &Connection, id: &str, mut s: Session, context_window: i64) -> AppResult<()> {
+    if s.context_tokens == 0 {
+        s.context_tokens = session(conn, id).context_tokens;
+    }
+    set_session(conn, id, &s, context_window)
+}
+
 /// Forgets the CLI session once it no longer matches the chat, so the next
 /// message starts fresh and the measured size is dropped with it.
 pub fn clear_session(conn: &Connection, id: &str) -> AppResult<()> {
@@ -678,7 +687,7 @@ pub fn workspace_stats(conn: &Connection, project_id: Option<&str>, conversation
                         |r| r.get(0),
                     )
                     .optional()?
-                    .unwrap_or(200_000);
+                    .unwrap_or(1_000_000);
                 let (m_count, hist_chars): (i64, i64) = conn.query_row(
                     "SELECT COUNT(*), COALESCE(SUM(LENGTH(m.content)), 0) + LENGTH(c.summary)
                      FROM conversations c
@@ -705,7 +714,7 @@ pub fn workspace_stats(conn: &Connection, project_id: Option<&str>, conversation
                     .unwrap_or(0);
                 (limit, (hist_chars / 4).max(0), (f_bytes / 4).max(0), m_count, last_reported)
             }
-            None => (200_000, 0, 0, 0, 0),
+            None => (1_000_000, 0, 0, 0, 0),
         };
 
     let is_estimated = measured == 0;
@@ -856,6 +865,18 @@ mod tests {
         assert_eq!(stats.total_messages, 2);
         assert_eq!(stats.tracked_files_count, 1);
         assert!(stats.context.used_tokens > 0);
+    }
+
+    #[test]
+    fn a_run_stopped_early_keeps_the_measured_context() {
+        let conn = open_memory();
+        let c = create(&conn, None, None, "claude_code", "sonnet", "chat", 1_000_000).unwrap();
+        let run = |tokens| Session { id: "s".into(), context_tokens: tokens, ..Default::default() };
+        save_run_session(&conn, &c.id, run(62_000), 1_000_000).unwrap();
+        save_run_session(&conn, &c.id, run(0), 0).unwrap();
+        assert_eq!(session(&conn, &c.id).context_tokens, 62_000);
+        clear_session(&conn, &c.id).unwrap();
+        assert_eq!(session(&conn, &c.id).context_tokens, 0);
     }
 
     #[test]

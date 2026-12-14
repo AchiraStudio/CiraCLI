@@ -1438,7 +1438,7 @@ pub async fn execute_prompt(
                     sig: instructions_sig.clone(),
                     context_tokens: m.context_tokens,
                 };
-                conv_service::set_session(&conn, &conversation_id, &session, m.context_window)?;
+                conv_service::save_run_session(&conn, &conversation_id, session, m.context_window)?;
             }
         }
         if !outcome.attachments.is_empty() {

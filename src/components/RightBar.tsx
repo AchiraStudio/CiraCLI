@@ -98,7 +98,7 @@ export default function RightBar() {
   const project = projects.find((p) => p.id === selectedProjectId);
   const ctx = stats?.context;
   const used = ctx?.usedTokens ?? 0;
-  const limit = ctx?.limitTokens || 200_000;
+  const limit = ctx?.limitTokens || 1_000_000;
   const percent = Math.min(100, Math.round((used / limit) * 100));
   const reported = ctx?.reportedInputTokens ?? 0;
   const liveQuota = quotaUsage.filter((q) => q.provider === activeProvider);

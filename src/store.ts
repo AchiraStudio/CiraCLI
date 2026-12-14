@@ -338,7 +338,7 @@ export const useStore = create<State>((set, get) => {
       provider: activeProvider,
       model: activeModel,
       mode: chatMode,
-      contextLimit: mod?.contextLimit || prov?.contextLimit || 200_000,
+      contextLimit: mod?.contextLimit || prov?.contextLimit || 1_000_000,
     });
     set({
       selectedConversationId: conv.id,
@@ -597,7 +597,7 @@ export const useStore = create<State>((set, get) => {
     setProviderAndModel: async (providerId, modelId) => {
       const prov = get().providers.find((p) => p.id === providerId);
       const mod = prov?.models.find((m) => m.id === modelId);
-      const limit = mod?.contextLimit || prov?.contextLimit || 200_000;
+      const limit = mod?.contextLimit || prov?.contextLimit || 1_000_000;
       set({ activeProvider: providerId, activeModel: modelId });
       saveChoice(providerId, modelId);
       // Keep the sidebar's badge for this chat in step.

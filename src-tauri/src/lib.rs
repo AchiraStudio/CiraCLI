@@ -34,6 +34,23 @@ fn start_logging(dir: &std::path::Path) {
     };
 }
 
+/// The windowing library (tao 0.38) marks a window as being dragged until
+/// Windows reports the move finished, which a plain click on the title bar
+/// never does, and then ignores every later drag. This clears the mark.
+#[tauri::command]
+fn window_drag_reset(window: tauri::Window) {
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn SendMessageW(window: *mut std::ffi::c_void, message: u32, w: usize, l: isize) -> isize;
+        }
+        const WM_EXITSIZEMOVE: u32 = 0x0232;
+        // SAFETY: a plain message with no pointers, to our own live window.
+        unsafe { SendMessageW(hwnd.0.cast(), WM_EXITSIZEMOVE, 0, 0) };
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -70,6 +87,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            window_drag_reset,
             projects::commands::project_list,
             projects::commands::project_register,
             projects::commands::project_open,

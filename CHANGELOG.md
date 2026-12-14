@@ -15,6 +15,9 @@
 - **All your skills are usable.** Every skill is listed by name and opened only when needed. Claude Code loads them as its own skills. Before, only the first couple of dozen were listed.
 - MCP tools are loaded when used, and the meter no longer counts them as if they were all sent.
 - **Fewer tokens.** A project chat sends the project's context once, then only your message and anything in that context that changed. A general chat sends only what you type.
+- The title bar can be dragged again after a click on it.
+- A new chat shows the 1M window instead of 200k.
+- Math written in LaTeX is typeset in chats.
 - Chats are named after the point of the first message, without the greeting, and naming uses no tokens.
 
 ## 0.1.2 - 2026-12-14
