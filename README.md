@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="public/icon.png" alt="CiraCLI logo" width="112" />
+<img src="assets/banner.png" alt="CiraCLI: AI Workspace for dynamic chats and a built-in IDE" width="100%" />
 
 # CiraCLI
 
