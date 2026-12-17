@@ -19,9 +19,27 @@ import ModeSwitch from "./ModeSwitch";
 
 const win = getCurrentWindow();
 
+const APPS = {
+  chat: { name: "CiraCLI", icon: "/icon.png" },
+  code: { name: "CiraCode", icon: "/ciracode.png" },
+};
+
 export default function TitleBar() {
   const [maximized, setMaximized] = useState(false);
   const { projects, selectedProjectId, leftOpen, rightOpen, toggleLeft, toggleRight, setPalette, theme, toggleTheme, remoteStatus, setRemoteModalOpen } = usePick("projects", "selectedProjectId", "leftOpen", "rightOpen", "toggleLeft", "toggleRight", "setPalette", "theme", "toggleTheme", "remoteStatus", "setRemoteModalOpen");
+  // Code has no CiraCLI sidebars to show or hide.
+  const code = usePick("mode").mode === "code" && !isRemote;
+  const app = code ? APPS.code : APPS.chat;
+
+  // The taskbar and Alt+Tab follow too.
+  useEffect(() => {
+    if (isRemote) return;
+    void win.setTitle(app.name);
+    fetch(app.icon)
+      .then((response) => response.arrayBuffer())
+      .then((icon) => win.setIcon(icon))
+      .catch(() => {});
+  }, [app]);
 
   useEffect(() => {
     const sync = () => win.isMaximized().then(setMaximized);
@@ -48,7 +66,7 @@ export default function TitleBar() {
   return (
     <header className="titlebar" data-tauri-drag-region>
       <div className="titlebar-left" data-tauri-drag-region>
-        <button
+        {!code && <button
           type="button"
           className="icon-btn"
           onClick={toggleLeft}
@@ -57,12 +75,23 @@ export default function TitleBar() {
           title={leftOpen ? "Hide sidebar (Ctrl+B)" : "Show sidebar (Ctrl+B)"}
         >
           <PanelLeft size={15} aria-hidden="true" />
-        </button>
+        </button>}
 
         <div className="titlebar-brand" data-tauri-drag-region>
-          <img className="brand-mark" src="/icon.png" alt="" aria-hidden="true" draggable={false} data-tauri-drag-region />
+          <motion.img
+            key={app.icon}
+            className="brand-mark"
+            src={app.icon}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+            data-tauri-drag-region
+            initial={{ rotate: -90, scale: 0.6 }}
+            animate={{ rotate: 0, scale: 1 }}
+            transition={spring}
+          />
           <span className="brand-name" data-tauri-drag-region>
-            CiraCLI
+            {app.name}
           </span>
         </div>
 
@@ -87,9 +116,7 @@ export default function TitleBar() {
         </button>
       </div>
 
-      <div className="titlebar-spacer" data-tauri-drag-region>
-        {!isRemote && <ModeSwitch />}
-      </div>
+      <div className="titlebar-spacer" data-tauri-drag-region />
 
       <div className="titlebar-right" data-tauri-drag-region>
         {remoteStatus?.running && (
@@ -103,6 +130,19 @@ export default function TitleBar() {
             <span>RC Live</span>
           </button>
         )}
+        {!code && <button
+          type="button"
+          className="icon-btn"
+          onClick={toggleRight}
+          aria-expanded={rightOpen}
+          aria-label={rightOpen ? "Hide inspector" : "Show inspector"}
+          title={rightOpen ? "Hide inspector" : "Show inspector"}
+        >
+          <PanelRight size={15} aria-hidden="true" />
+        </button>}
+
+        {!isRemote && <ModeSwitch />}
+
         <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={themeLabel} title={themeLabel}>
           <motion.span
             key={theme}
@@ -113,17 +153,6 @@ export default function TitleBar() {
           >
             {theme === "light" ? <Moon size={15} aria-hidden="true" /> : <Sun size={15} aria-hidden="true" />}
           </motion.span>
-        </button>
-
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={toggleRight}
-          aria-expanded={rightOpen}
-          aria-label={rightOpen ? "Hide inspector" : "Show inspector"}
-          title={rightOpen ? "Hide inspector" : "Show inspector"}
-        >
-          <PanelRight size={15} aria-hidden="true" />
         </button>
 
         {isRemote ? <span className="rc-title-pill">Remote</span> : <div className="titlebar-controls">

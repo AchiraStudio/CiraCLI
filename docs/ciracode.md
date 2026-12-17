@@ -6,20 +6,27 @@ with Microsoft. What differs from upstream is listed in [`ciracode/NOTICE.md`](.
 
 ## Using it
 
-Press **Code** in the title bar. The first time, CiraCLI downloads CiraCode, checks it, and
-opens your project in it. After that the same button opens or focuses the editor; an open
-editor takes the new folder itself, so there is never a second copy.
+Press **Code** in the title bar. The window becomes CiraCode: its name and logo, with the
+editor's menu, search and layout buttons in the same title bar. The first time, CiraCLI
+downloads CiraCode and checks it. **Chat** takes you back, and the editor stays as you left it.
+The light or dark theme follows CiraCLI's.
+
+CiraCode is the web server build of Code - OSS. CiraCLI runs it on this computer only, behind
+a sign-in token, and shows it in its window. Extensions run on your computer, in the server's
+Node.js.
 
 In CiraCode:
 
 - The **right sidebar** is CiraCLI's chat, with the same agents, models, conversations and
   execution modes. It shows what will be sent with your next message (open file, selection,
   problems, other open files); click a chip to leave it out.
-- The status bar switches back to **CiraCLI Chat** or the **MCP Hub**.
+- The **bottom bar** (move the pointer to the bottom edge) opens Explorer, Search, Git, Run,
+  Extensions, the terminal and the assistant, and goes to **Chat** or the **MCP Hub**. The
+  sidebar has no tabs of its own.
 - **Ctrl+Alt+I** shows the assistant. Right-click a selection to ask about it.
 
-The assistant needs CiraCLI running. It reaches it through a server that listens on this
-computer only; its address and token are in CiraCLI's app data folder, readable by your user
+The assistant reaches CiraCLI through a second server that listens on this computer only. The
+addresses and tokens of both servers are in CiraCLI's app data folder, readable by your user
 account.
 
 ## Where things live
@@ -27,15 +34,16 @@ account.
 | What | Where |
 | --- | --- |
 | Installed versions | `%APPDATA%\com.ciracli.app\ciracode\versions\` |
-| Your settings and layout | `%APPDATA%\CiraCode\` |
-| Your extensions | `%USERPROFILE%\.ciracode\extensions\` |
+| Your extensions and server data | `%APPDATA%\com.ciracli.app\ciracode\server-data\` |
+| Your settings and layout | CiraCLI's own web view storage |
+| What the server printed | `%APPDATA%\com.ciracli.app\ciracode\server.log` |
 
 Updates never touch your settings or extensions.
 
 ## Updates
 
 CiraCLI checks every few hours. A newer release is downloaded beside the current one and
-switched to when CiraCode is closed. If it does not start, CiraCLI goes back to the previous
+switched to the next time CiraCode starts. If it does not start, CiraCLI goes back to the previous
 version, and you can do the same under **Settings > CiraCode**. A release is installed only if
 its manifest is signed with CiraCLI's update key and the download matches the hash in it.
 

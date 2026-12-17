@@ -219,8 +219,9 @@ async fn asset_handler(State(st): State<ServerState>, uri: Uri) -> Response {
     match st.app.asset_resolver().get(path.to_string()) {
         Some(asset) => {
             // Only CiraCode's sidebar may frame the app, and only the local server it uses.
+            // That sidebar sits inside CiraCLI's own window, so every page above it is local.
             let frames = if st.assistant {
-                (header::CONTENT_SECURITY_POLICY, "frame-ancestors vscode-webview: vscode-file:".to_string())
+                (header::CONTENT_SECURITY_POLICY, "frame-ancestors http://*.localhost:* http://localhost:*".to_string())
             } else {
                 (header::X_FRAME_OPTIONS, "DENY".to_string())
             };

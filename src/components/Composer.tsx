@@ -2,7 +2,6 @@ import { isRemote } from "../remote-bridge";
 import { ClipboardEvent, FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ArrowUp,
   AtSign,
@@ -168,8 +167,16 @@ export default function Composer({
 
   useLayoutEffect(() => {
     const el = inputRef.current!;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+    let width = -1;
+    const fit = () => {
+      width = el.clientWidth;
+      el.style.height = "auto";
+      el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+    };
+    fit();
+    const sizes = new ResizeObserver(() => el.clientWidth !== width && fit());
+    sizes.observe(el);
+    return () => sizes.disconnect();
   }, [draft]);
 
   useEffect(() => {
@@ -206,38 +213,37 @@ export default function Composer({
     };
   }, [menuOpen, attachOpen, selectedProjectId]);
 
-  // Native file drag-and-drop from Explorer.
+  // Files dragged in from Explorer. The page reads them itself: letting Tauri do
+  // it would stop dragging from working inside CiraCode.
   useEffect(() => {
     if (centerView !== "chat") return;
-    let alive = true;
-    const unlisten = getCurrentWindow().onDragDropEvent(async (event) => {
-      if (!alive) return;
-      const type = event.payload.type;
-      if (type === "enter" || type === "over") {
-        setDragging(true);
-      } else if (type === "leave") {
-        setDragging(false);
-      } else if (type === "drop") {
-        setDragging(false);
-        const paths = event.payload.paths;
-        if (!paths.length) return;
-        setAttaching(true);
-        try {
-          const added: Attachment[] = [];
-          for (const p of paths) {
-            added.push(await api.attachmentAddPath(p));
-          }
-          if (added.length) addRef.current(added);
-        } catch (e) {
-          showError(errorMessage(e));
-        } finally {
-          setAttaching(false);
-        }
+    const files = (e: DragEvent) => e.dataTransfer?.types.includes("Files");
+    const over = (e: DragEvent) => files(e) && setDragging(true);
+    // Only when the pointer leaves the window, not each element on the way.
+    const leave = (e: DragEvent) => !e.relatedTarget && setDragging(false);
+    const drop = async (e: DragEvent) => {
+      if (!files(e)) return;
+      e.preventDefault();
+      setDragging(false);
+      const dropped = Array.from(e.dataTransfer!.files);
+      setAttaching(true);
+      try {
+        const added: Attachment[] = [];
+        for (const f of dropped) added.push(await api.attachmentAddData(f.name, await fileToBase64(f)));
+        if (added.length) addRef.current(added);
+      } catch (err) {
+        showError(errorMessage(err));
+      } finally {
+        setAttaching(false);
       }
-    });
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
     return () => {
-      alive = false;
-      unlisten.then((fn) => fn()).catch(() => {});
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
     };
   }, [centerView, showError]);
 

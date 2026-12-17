@@ -45,25 +45,28 @@ pub fn version_dir(root: &Path, version: &str) -> PathBuf {
     root.join("versions").join(version)
 }
 
-pub fn executable(dir: &Path) -> PathBuf {
-    dir.join("CiraCode.exe")
+/// CiraCode is the web server build: its own Node.js running `out/server-main.js`.
+pub fn server_command(dir: &Path) -> Command {
+    let mut command = Command::new(dir.join("node.exe"));
+    command.arg(dir.join("out").join("server-main.js"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command
 }
 
-/// The app's resources, which may sit in a folder named after the commit.
-pub fn resources(dir: &Path) -> Option<PathBuf> {
-    let found = |base: PathBuf| {
-        let app = base.join("resources").join("app");
-        app.join("product.json").is_file().then_some(app)
-    };
-    found(dir.to_path_buf()).or_else(|| {
-        std::fs::read_dir(dir).ok()?.flatten().filter(|e| e.path().is_dir()).find_map(|e| found(e.path()))
-    })
+pub fn complete(dir: &Path) -> bool {
+    ["node.exe", "out/server-main.js", "product.json"].iter().all(|part| dir.join(part).is_file())
 }
 
 /// Writes the assistant extension, or refreshes it after CiraCLI was updated.
 pub fn add_extension(dir: &Path) -> AppResult<()> {
-    let app = resources(dir).ok_or_else(|| AppError::Invalid("That CiraCode install is incomplete.".into()))?;
-    let target = app.join("extensions").join("ciracli-assistant");
+    if !complete(dir) {
+        return Err(AppError::Invalid("That CiraCode install is incomplete.".into()));
+    }
+    let target = dir.join("extensions").join("ciracli-assistant");
     for (name, content) in EXTENSION {
         let path = target.join(name);
         if std::fs::read_to_string(&path).is_ok_and(|old| old == *content) {
@@ -77,20 +80,38 @@ pub fn add_extension(dir: &Path) -> AppResult<()> {
     Ok(())
 }
 
+/// The script that lets CiraCLI's title bar share a row with the editor's.
+const SHELL: &str = include_str!("../../../ciracode/shell.js");
+const PAGE: &str = "out/vs/code/browser/workbench/workbench.html";
+
+/// Adds that script to CiraCode's page, or refreshes it after CiraCLI was updated.
+pub fn add_shell(dir: &Path) -> AppResult<()> {
+    use std::hash::{Hash, Hasher};
+    let page = dir.join(PAGE);
+    let html = std::fs::read_to_string(&page)?;
+    // The browser keeps built files for a year, so a new script needs a new address.
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    SHELL.hash(&mut hasher);
+    let tag = format!(
+        "<script src=\"{{{{WORKBENCH_WEB_BASE_URL}}}}/out/ciracli-shell.js?v={:x}\"></script>",
+        hasher.finish()
+    );
+    std::fs::write(dir.join("out").join("ciracli-shell.js"), SHELL)?;
+    if html.contains(&tag) {
+        return Ok(());
+    }
+    let kept: String = html.split_inclusive('\n').filter(|line| !line.contains("ciracli-shell.js")).collect();
+    let end = kept.rfind("</html>").ok_or_else(|| AppError::Invalid("CiraCode's page is not as expected.".into()))?;
+    std::fs::write(&page, format!("{}{tag}\n{}", &kept[..end], &kept[end..]))?;
+    Ok(())
+}
+
 /// Runs the unpacked build far enough to report its version.
 pub fn health_check(dir: &Path) -> AppResult<()> {
-    let cli = dir.join("bin").join("ciracode.cmd");
-    if !executable(dir).is_file() || !cli.is_file() || resources(dir).is_none() {
+    if !complete(dir) {
         return Err(AppError::Invalid("The CiraCode download is missing parts of the app.".into()));
     }
-    let mut command = Command::new(cli);
-    command.arg("--version");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let output = command.output()?;
+    let output = server_command(dir).arg("--version").output()?;
     if !output.status.success() || !String::from_utf8_lossy(&output.stdout).contains('.') {
         return Err(AppError::Invalid("The new CiraCode build does not start on this computer.".into()));
     }
@@ -115,7 +136,7 @@ pub fn roll_back(root: &Path) -> AppResult<Installed> {
     let previous = installed
         .previous
         .take()
-        .filter(|v| executable(&version_dir(root, v)).is_file())
+        .filter(|v| complete(&version_dir(root, v)))
         .ok_or_else(|| AppError::Invalid("There is no earlier CiraCode version to go back to.".into()))?;
     installed.current = Some(previous);
     installed.staged = None;
@@ -145,10 +166,11 @@ mod tests {
     fn switches_versions_and_keeps_one_to_go_back_to() {
         let root = std::env::temp_dir().join(format!("ciracli-install-{}", uuid::Uuid::new_v4()));
         for v in ["1.0.0-cira.1", "1.0.0-cira.2", "1.0.0-cira.3"] {
-            let app = version_dir(&root, v).join("abc123").join("resources").join("app");
-            std::fs::create_dir_all(&app).unwrap();
-            std::fs::write(app.join("product.json"), "{}").unwrap();
-            std::fs::write(executable(&version_dir(&root, v)), "").unwrap();
+            let dir = version_dir(&root, v);
+            std::fs::create_dir_all(dir.join("out")).unwrap();
+            for part in ["node.exe", "out/server-main.js", "product.json"] {
+                std::fs::write(dir.join(part), "").unwrap();
+            }
         }
         assert!(roll_back(&root).is_err());
         activate(&root, "1.0.0-cira.1").unwrap();
@@ -161,8 +183,23 @@ mod tests {
 
         let dir = version_dir(&root, "1.0.0-cira.2");
         add_extension(&dir).unwrap();
-        assert!(resources(&dir).unwrap().join("extensions/ciracli-assistant/themes/dark.json").is_file());
+        assert!(dir.join("extensions/ciracli-assistant/themes/dark.json").is_file());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn adds_the_shell_script_to_the_page_once() {
+        let dir = std::env::temp_dir().join(format!("ciracli-shell-{}", uuid::Uuid::new_v4()));
+        let page = dir.join(PAGE);
+        std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+        std::fs::write(&page, "<html>\n<body></body>\n<script src=\"old/ciracli-shell.js?v=1\"></script>\n</html>\n").unwrap();
+        add_shell(&dir).unwrap();
+        add_shell(&dir).unwrap();
+        let html = std::fs::read_to_string(&page).unwrap();
+        assert_eq!(html.matches("ciracli-shell.js").count(), 1);
+        assert!(html.contains("{{WORKBENCH_WEB_BASE_URL}}/out/ciracli-shell.js?v="));
+        assert!(html.ends_with("</html>\n"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -28,7 +28,7 @@ export default function CiraCodeSettings() {
             {installed
               ? `Version ${installed}${running ? ", running" : ""}.`
               : "The editor built from Code - OSS. Not installed yet."}
-            {staged && ` ${staged} is ready and applies when CiraCode is closed.`}
+            {staged && ` ${staged} is ready and applies the next time CiraCode starts.`}
             {installed && latest === installed && " Up to date."}
           </p>
         </div>
@@ -53,7 +53,7 @@ export default function CiraCodeSettings() {
             void tools.settingsSet(next);
           }}
         />
-        <span>Download updates by themselves. They apply while CiraCode is closed.</span>
+        <span>Download updates by themselves. They apply the next time CiraCode starts.</span>
       </label>
       <div className="ciracode-actions">
         {!installed && (
@@ -63,7 +63,7 @@ export default function CiraCodeSettings() {
         )}
         {running && (
           <button type="button" className="btn-ghost" onClick={() => void ciracodeAction("close")}>
-            Close CiraCode
+            Stop CiraCode
           </button>
         )}
         {previous && (
@@ -71,7 +71,7 @@ export default function CiraCodeSettings() {
             type="button"
             className="btn-ghost"
             disabled={busy || running}
-            title={running ? "Close CiraCode first" : undefined}
+            title={running ? "Stop CiraCode first" : undefined}
             onClick={() => void ciracodeAction("rollback")}
           >
             Go back to {previous}

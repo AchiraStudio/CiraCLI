@@ -11,7 +11,8 @@ interface Pending {
   reject: (error: unknown) => void;
 }
 
-export const isRemote = !("__TAURI_INTERNALS__" in window);
+// A frame is never the app's own window, even though Windows gives it Tauri's bridge.
+export const isRemote = window !== window.top || !("__TAURI_INTERNALS__" in window);
 /** The chat shown in CiraCode's sidebar. */
 export const isAssistant = isRemote && new URLSearchParams(location.search).get("view") === "assistant";
 
@@ -192,7 +193,7 @@ if (isRemote) {
   patchInsecureContext();
   document.documentElement.dataset.remote = "";
   Object.assign(window, {
-    __TAURI_INTERNALS__: {
+    __CIRACLI_IPC__: {
       metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
       transformCallback: (callback: Callback) => {
         const id = nextId++;
@@ -203,7 +204,7 @@ if (isRemote) {
       convertFileSrc: (path: string) => path,
       invoke,
     },
-    __TAURI_EVENT_PLUGIN_INTERNALS__: {
+    __CIRACLI_IPC_EVENTS__: {
       unregisterListener: (event: string, id: number) => listeners.get(event)?.delete(id),
     },
   });
@@ -211,5 +212,10 @@ if (isRemote) {
   // Phones suspend the socket in the background; do not wait out the timer.
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && !socket) connect();
+  });
+} else {
+  Object.assign(window, {
+    __CIRACLI_IPC__: Reflect.get(window, "__TAURI_INTERNALS__"),
+    __CIRACLI_IPC_EVENTS__: Reflect.get(window, "__TAURI_EVENT_PLUGIN_INTERNALS__"),
   });
 }

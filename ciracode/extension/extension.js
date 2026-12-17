@@ -8,6 +8,16 @@ const crypto = require("crypto");
 
 const MAX_SELECTION = 20_000;
 const MAX_PROBLEMS = 20;
+// The only things CiraCLI's bottom bar may run.
+const COMMANDS = new Set([
+  "workbench.view.explorer",
+  "workbench.view.search",
+  "workbench.view.scm",
+  "workbench.view.debug",
+  "workbench.view.extensions",
+  "workbench.action.terminal.toggleTerminal",
+  "ciracli.openChat",
+]);
 
 const bridgeFile = () =>
   process.env.CIRACLI_BRIDGE || path.join(process.env.APPDATA || "", "com.ciracli.app", "ciracode", "bridge.json");
@@ -97,7 +107,12 @@ function activate(context) {
   let lastEditor = vscode.window.activeTextEditor;
   let timer = null;
 
-  const send = (extra) => view?.webview.postMessage({ type: "ciracli:context", context: editorContext(lastEditor), ...extra });
+  const themeName = () => {
+    const { kind } = vscode.window.activeColorTheme;
+    return kind === vscode.ColorThemeKind.Dark || kind === vscode.ColorThemeKind.HighContrast ? "dark" : "light";
+  };
+  const send = (extra) =>
+    view?.webview.postMessage({ type: "ciracli:context", context: editorContext(lastEditor), theme: themeName(), ...extra });
   const sendSoon = () => {
     clearTimeout(timer);
     timer = setTimeout(send, 250);
@@ -191,21 +206,50 @@ function activate(context) {
       sendSoon();
     }),
     vscode.languages.onDidChangeDiagnostics(sendSoon),
+    vscode.window.onDidChangeActiveColorTheme(sendSoon),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       shareWorkspace();
       sendSoon();
     }),
   );
 
-  for (const [text, command, tooltip] of [
-    ["$(comment-discussion) CiraCLI Chat", "ciracli.openCiraCli", "Switch to CiraCLI Chat"],
-    ["$(plug) MCP Hub", "ciracli.openMcpHub", "Open the MCP Hub in CiraCLI"],
-    ["$(sparkle) Assistant", "ciracli.openChat", "Show the assistant (Ctrl+Alt+I)"],
-  ]) {
-    const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1000);
-    Object.assign(item, { text, command, tooltip });
-    item.show();
-    context.subscriptions.push(item);
+  // What CiraCLI's title bar and bottom bar ask for.
+  const shellFile = path.join(path.dirname(bridgeFile()), "shell.json");
+  const readShell = () => {
+    try {
+      return JSON.parse(fs.readFileSync(shellFile, "utf8"));
+    } catch {
+      return null;
+    }
+  };
+
+  /** Follows CiraCLI's light or dark, unless the user picked a theme of their own. */
+  async function applyTheme(theme) {
+    const workbench = vscode.workspace.getConfiguration("workbench");
+    const wanted = theme === "dark" ? "CiraCode Dark" : "CiraCode Light";
+    const now = workbench.get("colorTheme");
+    if (now === wanted || !/^CiraCode (Light|Dark)$/.test(now)) return;
+    await workbench.update("colorTheme", wanted, vscode.ConfigurationTarget.Global);
+  }
+
+  const first = readShell();
+  let done = first?.at ?? 0;
+  if (first) void applyTheme(first.theme);
+
+  const hear = () => {
+    const message = readShell();
+    if (!message || message.at === done) return;
+    done = message.at;
+    void applyTheme(message.theme);
+    if (COMMANDS.has(message.command)) void vscode.commands.executeCommand(message.command);
+  };
+
+  try {
+    fs.mkdirSync(path.dirname(shellFile), { recursive: true });
+    const watcher = fs.watch(path.dirname(shellFile), (_, name) => name === "shell.json" && hear());
+    context.subscriptions.push({ dispose: () => watcher.close() });
+  } catch {
+    // Only costs CiraCLI's bottom bar its effect on the editor.
   }
 
   shareWorkspace();

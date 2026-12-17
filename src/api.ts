@@ -645,6 +645,7 @@ export const api = {
   ciracodeInstall: () => invoke<CiraCodeStatus>("ciracode_install"),
   ciracodeOpen: (folder: string | null) => invoke<CiraCodeStatus>("ciracode_open", { folder }),
   ciracodeClose: () => invoke<void>("ciracode_close"),
+  ciracodeTell: (theme: string, command?: string) => invoke<void>("ciracode_tell", { theme, command: command ?? null }),
   ciracodeRollback: () => invoke<CiraCodeStatus>("ciracode_rollback"),
   providerUsage: () => invoke<QuotaUsageItem[]>("provider_usage"),
   agentSendPrompt: (params: {

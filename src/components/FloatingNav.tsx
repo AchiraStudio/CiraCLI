@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Cpu, FolderTree, ListChecks, MessageSquare, Plug, Settings, Sparkles, TerminalSquare } from "lucide-react";
+import { Blocks, Bot, Bug, Cpu, Files, FolderTree, GitBranch, ListChecks, MessageSquare, Plug, Search, Settings, Sparkles, TerminalSquare } from "lucide-react";
 import { CenterView, usePick } from "../store";
 import { spring } from "../ui/motion";
 import { isRemote } from "../remote-bridge";
+import { tellEditor } from "./IdeStage";
 
 type NavItem = { id: CenterView; label: string; Icon: typeof MessageSquare };
 const NAV_ITEMS = ([
@@ -18,15 +19,30 @@ const NAV_ITEMS = ([
 // A browser gets no terminal on this computer.
 ] as NavItem[]).filter((item) => !isRemote || item.id !== "terminal");
 
+// In Code the same bar holds the editor's views, in place of the tabs its sidebar had.
+const CODE_ITEMS: { id: string; label: string; Icon: typeof MessageSquare; command?: string }[] = [
+  { id: "chat", label: "Chat", Icon: MessageSquare },
+  { id: "explorer", label: "Explorer", Icon: Files, command: "workbench.view.explorer" },
+  { id: "search", label: "Search", Icon: Search, command: "workbench.view.search" },
+  { id: "scm", label: "Git", Icon: GitBranch, command: "workbench.view.scm" },
+  { id: "debug", label: "Run", Icon: Bug, command: "workbench.view.debug" },
+  { id: "extensions", label: "Extensions", Icon: Blocks, command: "workbench.view.extensions" },
+  { id: "terminal", label: "Terminal", Icon: TerminalSquare, command: "workbench.action.terminal.toggleTerminal" },
+  { id: "assistant", label: "Assistant", Icon: Bot, command: "ciracli.openChat" },
+  { id: "mcp", label: "MCP Hub", Icon: Plug },
+];
+
 const DOCK_SPRING = { type: "spring" as const, stiffness: 420, damping: 32, mass: 0.8 };
 
 export default function FloatingNav() {
-  const { centerView, setCenterView, mcpServers, skills } = usePick("centerView", "setCenterView", "mcpServers", "skills");
+  const { mode, centerView, setCenterView, mcpServers, skills } = usePick("mode", "centerView", "setCenterView", "mcpServers", "skills");
+  const code = mode === "code" && !isRemote;
+  const items: typeof CODE_ITEMS = code ? CODE_ITEMS : NAV_ITEMS;
   const [visible, setVisible] = useState(false);
   const hoveredRef = useRef(false);
   const focusedRef = useRef(false);
   const hideTimer = useRef<number | null>(null);
-  const prevView = useRef<CenterView>(centerView);
+  const prevView = useRef(`${mode} ${centerView}`);
 
   const activeMcps = mcpServers.filter((m) => m.enabled).length;
   const activeSkills = skills.filter((s) => s.enabled).length;
@@ -62,15 +78,16 @@ export default function FloatingNav() {
     scheduleHide();
   };
 
-  // Briefly peek the dock when the view changes programmatically (e.g. Command Palette).
+  // Briefly peek the dock when the view or mode changes (e.g. Command Palette).
   useEffect(() => {
-    if (prevView.current === centerView) return;
-    prevView.current = centerView;
+    const view = `${mode} ${centerView}`;
+    if (prevView.current === view) return;
+    prevView.current = view;
     reveal();
     if (!hoveredRef.current && !focusedRef.current) {
       scheduleHide(1100);
     }
-  }, [centerView]);
+  }, [mode, centerView]);
 
   useEffect(() => () => cancelHide(), []);
 
@@ -113,8 +130,9 @@ export default function FloatingNav() {
             exit={{ opacity: 0, y: 22, scale: 0.95, transition: { duration: 0.18, ease: [0.4, 0, 1, 1] } }}
             transition={DOCK_SPRING}
           >
-            {NAV_ITEMS.map(({ id, label, Icon }) => {
-              const active = centerView === id;
+            {items.map(({ id, label, Icon, command }) => {
+              // The editor does not say which view it has open, so none is marked there.
+              const active = !code && centerView === id;
               return (
                 <button
                   key={id}
@@ -122,11 +140,11 @@ export default function FloatingNav() {
                   className={active ? "seg-btn floating-nav-btn on" : "seg-btn floating-nav-btn"}
                   aria-current={active ? "page" : undefined}
                   aria-label={label}
-                  onClick={() => setCenterView(id)}
+                  onClick={() => (command ? tellEditor(command) : setCenterView(id as CenterView))}
                 >
                   {active && <motion.span layoutId="floating-nav-pill" className="seg-pill" transition={spring} />}
                   <Icon size={14} aria-hidden="true" />
-                  <span className="seg-label">{label}</span>
+                  <span className={code && command ? "seg-label dock-short" : "seg-label"}>{label}</span>
                   {id === "mcp" && activeMcps > 0 && <span className="seg-badge">{activeMcps}</span>}
                   {id === "skills" && activeSkills > 0 && <span className="seg-badge">{activeSkills}</span>}
                 </button>

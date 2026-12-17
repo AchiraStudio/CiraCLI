@@ -241,6 +241,8 @@ interface State {
   /** Installs CiraCode if need be, then opens it on the current project. */
   switchMode: (mode: AppMode) => Promise<void>;
   ciracodeAction: (action: "check" | "install" | "close" | "rollback") => Promise<void>;
+  /** How tall the editor's title bar is, once it has made room for CiraCLI's controls; 0 until then. */
+  editorBar: number;
   editorContext: EditorContext | null;
   contextOff: ContextKey[];
   toggleContext: (key: ContextKey) => void;
@@ -344,10 +346,12 @@ const savedLayout = readLayout();
 function followEditor() {
   let folder = "";
   window.addEventListener("message", (event) => {
-    if (event.source !== window.parent || !event.origin.startsWith("vscode-webview://")) return;
+    if (event.source !== window.parent || !/^http:\/\/[a-z0-9]+\.localhost(:\d+)?$/.test(event.origin)) return;
     if (event.data?.type !== "ciracli:context") return;
     const context = event.data.context as EditorContext;
     useStore.setState({ editorContext: context });
+    const { theme } = event.data;
+    if ((theme === "light" || theme === "dark") && theme !== useStore.getState().theme) useStore.getState().setTheme(theme);
     if (event.data.focus) document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
     if (!context.folder || samePath(context.folder, folder)) return;
     const { projects, selectProject, registerProject, bootstrapping } = useStore.getState();
@@ -654,7 +658,11 @@ export const useStore = create<State>((set, get) => {
     },
     toggleTheme: () => get().setTheme(get().theme === "light" ? "dark" : "light"),
     setPalette: (palette) => set({ palette }),
-    setCenterView: (centerView) => set({ centerView }),
+    setCenterView: (centerView) => {
+      // These views belong to Chat, so asking for one while in Code goes there.
+      if (get().mode === "code") remember(MODE_KEY, "chat");
+      set({ centerView, mode: "chat" });
+    },
     setFilesTab: (filesTab) => set({ filesTab }),
     setReviewFile: (reviewFile) => set({ reviewFile }),
     openChangeReview: (rel = null) => {
@@ -1064,6 +1072,7 @@ export const useStore = create<State>((set, get) => {
 
     mode: readMode(),
     ciracode: null,
+    editorBar: 0,
     editorContext: null,
     contextOff: [],
     toggleContext: (key) =>

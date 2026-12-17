@@ -8,11 +8,13 @@ export interface CiraCodeStatus {
   latest: string | null;
   latestUpstream: string | null;
   running: boolean;
-  phase: "idle" | "checking" | "downloading" | "installing";
+  phase: "idle" | "checking" | "downloading" | "installing" | "starting";
   percent: number;
   error: string;
   /** The folder open in CiraCode, while it runs. */
   workspace: string | null;
+  /** Where the running editor is, sign-in included. */
+  url: string | null;
 }
 
 /** What the user is looking at in CiraCode. */
@@ -30,7 +32,18 @@ export function phaseText(status: CiraCodeStatus) {
   if (status.phase === "downloading") return `Downloading ${status.percent}%`;
   if (status.phase === "installing") return "Installing";
   if (status.phase === "checking") return "Checking";
+  if (status.phase === "starting") return "Starting";
   return "";
+}
+
+/** The editor's address, opened on a folder. */
+export function editorSrc(url: string, folder?: string) {
+  // The sign-in cookie needs the editor on the same site as the window, which is
+  // plain localhost while developing.
+  const base = location.hostname === "localhost" ? url.replace("ciracode.tauri.localhost", "localhost") : url;
+  if (!folder) return base;
+  const path = folder.replace(/\\/g, "/");
+  return `${base}&folder=${encodeURIComponent(path.startsWith("/") ? path : `/${path}`)}`;
 }
 
 export function samePath(a: string, b: string) {

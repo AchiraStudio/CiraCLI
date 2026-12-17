@@ -2,21 +2,19 @@
 
 mod install;
 mod release;
+mod server;
 
 use crate::app::errors::{AppError, AppResult};
 use crate::database::Db;
 use crate::{remote, settings};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 const CHECK_EVERY: Duration = Duration::from_secs(4 * 60 * 60);
-/// How long a freshly updated CiraCode gets to stay running before it counts as broken.
-const PROVE_ITSELF: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -26,6 +24,7 @@ pub enum Phase {
     Checking,
     Downloading,
     Installing,
+    Starting,
 }
 
 #[derive(Default)]
@@ -39,9 +38,12 @@ struct Progress {
 #[derive(Default)]
 pub struct CiraCode {
     progress: Mutex<Progress>,
-    /// One install, update or switch at a time.
+    /// One download at a time: an install or an update.
     working: AtomicBool,
-    running: AtomicBool,
+    /// Held while the editor starts or the current version changes. Apart from
+    /// `working`, so a background update check never stops CiraCode opening.
+    switching: Mutex<()>,
+    server: Mutex<Option<server::Server>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -60,6 +62,8 @@ pub struct Status {
     pub error: String,
     /// The folder open in CiraCode, while it runs.
     pub workspace: Option<String>,
+    /// Where the running editor is, sign-in included. CiraCLI shows it in its window.
+    pub url: Option<String>,
 }
 
 pub fn root(app: &AppHandle) -> AppResult<PathBuf> {
@@ -76,7 +80,8 @@ fn status(app: &AppHandle) -> Status {
     let state = app.state::<CiraCode>();
     let root = root(app).unwrap_or_default();
     let installed = install::read(&root);
-    let running = state.running.load(Ordering::SeqCst);
+    let url = state.server.lock().unwrap().as_mut().and_then(|s| s.running().then(|| s.url.clone()));
+    let running = url.is_some();
     let progress = state.progress.lock().unwrap();
     Status {
         supported: cfg!(all(windows, target_arch = "x86_64")),
@@ -90,6 +95,7 @@ fn status(app: &AppHandle) -> Status {
         percent: progress.percent,
         error: progress.error.clone(),
         workspace: if running { workspace(&root) } else { None },
+        url,
     }
 }
 
@@ -107,33 +113,16 @@ fn step(app: &AppHandle, phase: Phase, percent: u8) {
     announce(app);
 }
 
-/// Process ids in `tasklist /FO CSV /NH` output.
-fn parse_tasklist(output: &str) -> Vec<u32> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split("\",\"");
-            fields.next()?.trim_start_matches('"').eq_ignore_ascii_case("CiraCode.exe").then_some(())?;
-            fields.next()?.trim_matches('"').parse().ok()
-        })
-        .collect()
+fn is_running(app: &AppHandle) -> bool {
+    app.state::<CiraCode>().server.lock().unwrap().as_mut().is_some_and(server::Server::running)
 }
 
-fn hidden(program: &str) -> Command {
-    let mut command = Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
+/// Stops the editor's server and everything it started.
+pub fn stop(app: &AppHandle) {
+    let server = app.state::<CiraCode>().server.lock().unwrap().take();
+    if let Some(server) = server {
+        server.stop();
     }
-    command
-}
-
-fn is_running() -> bool {
-    hidden("tasklist")
-        .args(["/FI", "IMAGENAME eq CiraCode.exe", "/FO", "CSV", "/NH"])
-        .output()
-        .is_ok_and(|o| !parse_tasklist(&String::from_utf8_lossy(&o.stdout)).is_empty())
 }
 
 /// Runs `work` unless another CiraCode operation is under way, and records how it went.
@@ -191,11 +180,11 @@ fn fetch(app: &AppHandle, manifest: &release::Manifest) -> AppResult<()> {
     Ok(())
 }
 
-/// Switches to a waiting update, if CiraCode is closed.
+/// Switches to a waiting update, if CiraCode is closed. The caller holds `switching`.
 fn apply_staged(app: &AppHandle) -> AppResult<bool> {
     let root = root(app)?;
     let Some(staged) = install::read(&root).staged else { return Ok(false) };
-    if is_running() || install::health_check(&install::version_dir(&root, &staged)).is_err() {
+    if is_running(app) || install::health_check(&install::version_dir(&root, &staged)).is_err() {
         return Ok(false);
     }
     install::activate(&root, &staged)?;
@@ -217,50 +206,51 @@ fn update(app: &AppHandle, download: bool) -> AppResult<()> {
             installed.staged = Some(manifest.version.clone());
             install::write(&root, &installed)?;
         }
+        let state = app.state::<CiraCode>();
+        let _one = state.switching.lock().unwrap();
         apply_staged(app)?;
         Ok(())
     })
 }
 
-fn spawn(root: &Path, dir: &Path, folder: Option<&str>) -> AppResult<()> {
-    let mut command = Command::new(install::executable(dir));
-    if let Some(folder) = folder {
-        command.arg(folder);
+fn launch(app: &AppHandle, root: &Path, version: &str) -> AppResult<()> {
+    let dir = install::version_dir(root, version);
+    install::add_extension(&dir)?;
+    // Without it the editor keeps its own title bar below CiraCLI's, and still works.
+    if let Err(e) = install::add_shell(&dir) {
+        tracing::warn!(error = %e, "CiraCode's title bar could not be joined to CiraCLI's");
     }
-    command.env("CIRACLI_BRIDGE", root.join("bridge.json"));
-    // A CiraCLI started from a VS Code terminal would otherwise make Electron act as plain Node.
-    command.env_remove("ELECTRON_RUN_AS_NODE");
-    command.spawn()?;
+    let server = server::start(root, &dir)?;
+    *app.state::<CiraCode>().server.lock().unwrap() = Some(server);
     Ok(())
 }
 
-/// Opens CiraCode on a folder. An editor that is already open takes the request
-/// itself, so there is never a second copy.
+/// Starts CiraCode's server if it is not already running. There is only ever one.
 fn open(app: &AppHandle, folder: Option<String>) -> AppResult<()> {
     let root = root(app)?;
-    let folder = folder.filter(|f| Path::new(f).is_dir());
-    let was_running = is_running();
-    let updated = if was_running { false } else { apply_staged(app)? };
+    if let Some(folder) = folder.filter(|f| Path::new(f).is_dir()) {
+        std::fs::create_dir_all(&root)?;
+        std::fs::write(root.join("workspace.json"), serde_json::json!({ "folder": folder }).to_string())?;
+    }
+    if is_running(app) {
+        announce(app);
+        return Ok(());
+    }
+    let updated = apply_staged(app)?;
     let current = install::read(&root)
         .current
         .ok_or_else(|| AppError::Invalid("CiraCode is not installed yet.".into()))?;
-    let dir = install::version_dir(&root, &current);
-    install::add_extension(&dir)?;
     remote::start_assistant_bridge(app, &root)?;
-    spawn(&root, &dir, folder.as_deref())?;
-    app.state::<CiraCode>().running.store(true, Ordering::SeqCst);
-    announce(app);
-
-    if updated {
-        // An update that does not stay open is undone.
-        std::thread::sleep(PROVE_ITSELF);
-        if !is_running() && install::roll_back(&root).is_ok() {
-            let now = install::read(&root).current.unwrap_or_default();
-            spawn(&root, &install::version_dir(&root, &now), folder.as_deref())?;
-            app.state::<CiraCode>().progress.lock().unwrap().error =
-                format!("CiraCode {current} did not start, so {now} was restored.");
-            announce(app);
+    step(app, Phase::Starting, 0);
+    if let Err(failed) = launch(app, &root, &current) {
+        // An update that does not start is undone.
+        if !updated || install::roll_back(&root).is_err() {
+            return Err(failed);
         }
+        let now = install::read(&root).current.unwrap_or_default();
+        launch(app, &root, &now)?;
+        app.state::<CiraCode>().progress.lock().unwrap().error =
+            format!("CiraCode {current} did not start, so {now} was restored.");
     }
     Ok(())
 }
@@ -290,6 +280,8 @@ pub async fn ciracode_install(app: AppHandle) -> AppResult<Status> {
         exclusively(&app, || {
             let manifest = find_latest(&app)?;
             fetch(&app, &manifest)?;
+            let state = app.state::<CiraCode>();
+            let _one = state.switching.lock().unwrap();
             install::activate(&root(&app)?, &manifest.version)?;
             Ok(())
         })?;
@@ -301,17 +293,33 @@ pub async fn ciracode_install(app: AppHandle) -> AppResult<Status> {
 #[tauri::command]
 pub async fn ciracode_open(app: AppHandle, folder: Option<String>) -> AppResult<Status> {
     blocking(move || {
-        exclusively(&app, || open(&app, folder))?;
+        let state = app.state::<CiraCode>();
+        let _one = state.switching.lock().unwrap();
+        state.progress.lock().unwrap().error.clear();
+        let result = open(&app, folder);
+        {
+            let mut progress = state.progress.lock().unwrap();
+            // A download under way keeps its own progress.
+            if !state.working.load(Ordering::SeqCst) {
+                progress.phase = Phase::Idle;
+            }
+            if let Err(e) = &result {
+                progress.error = e.to_string();
+            }
+        }
+        announce(&app);
+        result?;
         Ok(status(&app))
     })
     .await
 }
 
-/// Asks CiraCode to close, as its own close button would, so it can prompt about unsaved files.
+/// Stops CiraCode. Unsaved files are kept and come back the next time it opens.
 #[tauri::command]
-pub async fn ciracode_close() -> AppResult<()> {
-    blocking(|| {
-        hidden("taskkill").args(["/IM", "CiraCode.exe"]).output()?;
+pub async fn ciracode_close(app: AppHandle) -> AppResult<()> {
+    blocking(move || {
+        stop(&app);
+        announce(&app);
         Ok(())
     })
     .await
@@ -321,9 +329,11 @@ pub async fn ciracode_close() -> AppResult<()> {
 pub async fn ciracode_rollback(app: AppHandle) -> AppResult<Status> {
     blocking(move || {
         exclusively(&app, || {
-            if is_running() {
-                return Err(AppError::Invalid("Close CiraCode first.".into()));
+            if is_running(&app) {
+                return Err(AppError::Invalid("Stop CiraCode first.".into()));
             }
+            let state = app.state::<CiraCode>();
+            let _one = state.switching.lock().unwrap();
             install::roll_back(&root(&app)?)?;
             Ok(())
         })?;
@@ -332,26 +342,42 @@ pub async fn ciracode_rollback(app: AppHandle) -> AppResult<Status> {
     .await
 }
 
+/// Passes the theme, and a button pressed in CiraCLI's bottom bar, to the
+/// assistant extension, which watches this file.
+#[tauri::command]
+pub async fn ciracode_tell(app: AppHandle, theme: String, command: Option<String>) -> AppResult<()> {
+    blocking(move || {
+        let root = root(&app)?;
+        if !root.is_dir() {
+            return Ok(());
+        }
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+        let message = serde_json::json!({ "theme": theme, "command": command, "at": at as u64 });
+        // Renamed into place so it is never read half written.
+        let partial = root.join("shell.json.partial");
+        std::fs::write(&partial, message.to_string())?;
+        std::fs::rename(partial, root.join("shell.json"))?;
+        Ok(())
+    })
+    .await
+}
+
 /// Watches the editor, and checks for updates in the background once installed.
 pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
         let mut checked: Option<Instant> = None;
+        let mut was = false;
         loop {
             let installed = root(&app).map(|r| install::read(&r)).unwrap_or_default();
             if installed.current.is_some() {
-                let running = is_running();
-                let state = app.state::<CiraCode>();
-                let was = state.running.swap(running, Ordering::SeqCst);
-                // Also when it was started from the Start menu.
-                if running && let Ok(root) = root(&app) {
-                    let _ = remote::start_assistant_bridge(&app, &root);
-                }
-                if was != running {
+                let running = is_running(&app);
+                if was && !running {
+                    let state = app.state::<CiraCode>();
+                    let _one = state.switching.lock().unwrap();
+                    let _ = apply_staged(&app);
                     announce(&app);
                 }
-                if was && !running && apply_staged(&app).unwrap_or(false) {
-                    announce(&app);
-                }
+                was = running;
                 if checked.is_none_or(|t| t.elapsed() >= CHECK_EVERY) {
                     checked = Some(Instant::now());
                     let auto = settings::load(&app.state::<Db>().0.lock().unwrap()).ciracode_auto_update;
@@ -363,16 +389,4 @@ pub fn start(app: AppHandle) {
             std::thread::sleep(Duration::from_secs(5));
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_tasklist_output() {
-        let running = "\"CiraCode.exe\",\"4120\",\"Console\",\"1\",\"120,004 K\"\r\n\"CiraCode.exe\",\"88\",\"Console\",\"1\",\"9 K\"\r\n";
-        assert_eq!(parse_tasklist(running), [4120, 88]);
-        assert!(parse_tasklist("INFO: No tasks are running which match the specified criteria.\r\n").is_empty());
-    }
 }

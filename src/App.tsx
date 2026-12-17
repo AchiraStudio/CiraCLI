@@ -1,9 +1,10 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { CSSProperties, lazy, Suspense, useEffect, useState } from "react";
 import { AnimatePresence, motion, MotionConfig } from "motion/react";
 import TitleBar from "./components/TitleBar";
 import FloatingNav from "./components/FloatingNav";
 import LeftBar from "./components/LeftBar";
 import RightBar from "./components/RightBar";
+import IdeStage from "./components/IdeStage";
 import ChatStage from "./components/ChatStage";
 import UpdateModal from "./components/UpdateModal";
 import ViewBoundary from "./components/ViewBoundary";
@@ -54,6 +55,10 @@ function Toast({ kind, text, onClose }: { kind: "error" | "notice"; text: string
 
 export default function App() {
   const { theme, selectedProjectId, centerView, leftOpen, rightOpen, setLeftOpen, setRightOpen, error, notice, bootstrap, clearError, clearNotice } = usePick("theme", "selectedProjectId", "centerView", "leftOpen", "rightOpen", "setLeftOpen", "setRightOpen", "error", "notice", "bootstrap", "clearError", "clearNotice");
+  const code = useStore((s) => s.mode === "code") && !isRemote;
+  // Once CiraCode has made room in its title bar, CiraCLI's sits on top of it.
+  const editorBar = useStore((s) => s.editorBar);
+  const merged = code && editorBar >= 30;
 
   // Once opened, a view stays mounted so its state survives switching away.
   const [visited, setVisited] = useState(() => new Set([centerView]));
@@ -113,22 +118,41 @@ export default function App() {
     style: { display: centerView === id ? "flex" : "none" },
   });
 
+  // A file dropped where nothing takes it would otherwise open in place of the app.
+  useEffect(() => {
+    const keep = (e: DragEvent) => e.dataTransfer?.types.includes("Files") && e.preventDefault();
+    window.addEventListener("dragover", keep);
+    window.addEventListener("drop", keep);
+    return () => {
+      window.removeEventListener("dragover", keep);
+      window.removeEventListener("drop", keep);
+    };
+  }, []);
+
+  const toasts = (
+    <AnimatePresence>
+      {error && <Toast key="error" kind="error" text={error} onClose={clearError} />}
+      {notice && !error && <Toast key="notice" kind="notice" text={notice} onClose={clearNotice} />}
+    </AnimatePresence>
+  );
+
   if (isAssistant) return <AssistantApp />;
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="shell">
+      <div
+        className={merged ? "shell code merged" : code ? "shell code" : "shell"}
+        style={merged ? ({ "--titlebar-h": `${editorBar}px` } as CSSProperties) : undefined}
+      >
         <TitleBar />
-        <div className="workspace-frame">
+        {code && toasts}
+        <div className="workspace-frame" style={code ? { display: "none" } : undefined}>
           <div className={leftOpen ? "drawer-left open" : "drawer-left closed"} inert={!leftOpen}>
             <LeftBar />
           </div>
 
           <main className="center-stage">
-            <AnimatePresence>
-              {error && <Toast key="error" kind="error" text={error} onClose={clearError} />}
-              {notice && !error && <Toast key="notice" kind="notice" text={notice} onClose={clearNotice} />}
-            </AnimatePresence>
+            {!code && toasts}
 
             <div {...view("chat")}>
               <ChatStage />
@@ -153,6 +177,7 @@ export default function App() {
           </div>
         </div>
 
+        {!isRemote && <IdeStage />}
         <FloatingNav />
         <ModelSelectorModal />
         {!isRemote && <RemoteControlModal />}

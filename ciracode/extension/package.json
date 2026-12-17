@@ -39,7 +39,7 @@
       "workbench.colorTheme": "CiraCode Light",
       "workbench.preferredLightColorTheme": "CiraCode Light",
       "workbench.preferredDarkColorTheme": "CiraCode Dark",
-      "workbench.activityBar.location": "bottom",
+      "workbench.activityBar.location": "hidden",
       "workbench.secondarySideBar.defaultVisibility": "visible",
       "workbench.startupEditor": "none",
       "chat.disableAIFeatures": true

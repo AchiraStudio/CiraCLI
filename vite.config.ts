@@ -8,6 +8,14 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig(() => ({
   plugins: [react()],
 
+  // Windows gives every frame Tauri's bridge and locks it, so the chat framed in
+  // CiraCode could not put its own in place. Tauri's API reads these names instead,
+  // and src/remote-bridge.ts fills them.
+  define: {
+    "window.__TAURI_INTERNALS__": "window.__CIRACLI_IPC__",
+    "window.__TAURI_EVENT_PLUGIN_INTERNALS__": "window.__CIRACLI_IPC_EVENTS__",
+  },
+
   build: {
     rolldownOptions: {
       output: {

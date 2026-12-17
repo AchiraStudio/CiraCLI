@@ -228,6 +228,7 @@ pub fn run() {
             ciracode::ciracode_open,
             ciracode::ciracode_close,
             ciracode::ciracode_rollback,
+            ciracode::ciracode_tell,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -238,6 +239,7 @@ pub fn run() {
             handle.state::<providers::commands::ActiveRuns>().stop_all();
             handle.state::<remote::RemoteControlState>().stop_all();
             remote::stop_assistant_bridge(handle);
+            ciracode::stop(handle);
         }
     });
 }
