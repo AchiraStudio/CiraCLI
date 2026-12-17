@@ -84,5 +84,11 @@ console.log(JSON.stringify(output, null, 2));
 
 if (!output.checks.workspace || !output.checks.format) fail("the editor could not open and format a file");
 if (output.checks.assistant === false) fail("the CiraCLI assistant extension did not activate");
-rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+// The editor's helper processes can hold files briefly after it exits. A leftover
+// temp folder says nothing about the build.
+try {
+  rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+} catch (error) {
+  console.warn(`Could not remove ${work}: ${error.message}`);
+}
 console.log("Smoke test passed.");
