@@ -12,6 +12,8 @@ interface Pending {
 }
 
 export const isRemote = !("__TAURI_INTERNALS__" in window);
+/** The chat shown in CiraCode's sidebar. */
+export const isAssistant = isRemote && new URLSearchParams(location.search).get("view") === "assistant";
 
 const TOKEN_KEY = "ciracli.remoteToken";
 const callbacks = new Map<number, Callback>();
@@ -32,7 +34,7 @@ function readToken() {
   const given = new URLSearchParams(location.hash.slice(1)).get("token");
   try {
     if (given) sessionStorage.setItem(TOKEN_KEY, given);
-    if (given) history.replaceState(null, "", location.pathname);
+    if (given) history.replaceState(null, "", location.pathname + location.search);
     return given ?? sessionStorage.getItem(TOKEN_KEY) ?? "";
   } catch {
     return given ?? "";

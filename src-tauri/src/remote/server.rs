@@ -12,9 +12,9 @@ use axum::{
         State,
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
     },
-    http::{StatusCode, Uri, header},
+    http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde_json::{Value, json};
 use tauri::ipc::{CallbackFn, InvokeBody, InvokeError, InvokeResponse, InvokeResponseBody};
@@ -74,6 +74,10 @@ const ALLOWED: &[&str] = &[
     "agent_run_cancel",
 ];
 
+/// What CiraCode's sidebar may also do: it runs on this computer, so it can
+/// add the folder it has open as a project.
+const ASSISTANT_ALSO: &[&str] = &["project_register"];
+
 /// Commands after which the desktop window has to reload its chats.
 fn changes_chats(cmd: &str) -> bool {
     (cmd.starts_with("conversation_") || cmd == "task_create")
@@ -86,10 +90,12 @@ struct ServerState {
     token: Arc<String>,
     events_tx: broadcast::Sender<String>,
     stopped: watch::Receiver<()>,
+    /// This server is the one CiraCode's assistant sidebar talks to.
+    assistant: bool,
 }
 
-async fn invoke(app: AppHandle, cmd: String, args: Value) -> Result<Value, Value> {
-    if !ALLOWED.contains(&cmd.as_str()) {
+async fn invoke(app: AppHandle, cmd: String, args: Value, assistant: bool) -> Result<Value, Value> {
+    if !ALLOWED.contains(&cmd.as_str()) && !(assistant && ASSISTANT_ALSO.contains(&cmd.as_str())) {
         return Err(json!("This is only available in the desktop app."));
     }
     let window = app.get_webview_window("main").ok_or_else(|| json!("The CiraCLI window is closed."))?;
@@ -122,12 +128,12 @@ async fn invoke(app: AppHandle, cmd: String, args: Value) -> Result<Value, Value
     }
 }
 
-async fn run_command(app: AppHandle, request: Value, replies: mpsc::Sender<String>) {
+async fn run_command(app: AppHandle, request: Value, replies: mpsc::Sender<String>, assistant: bool) {
     let id = request["id"].clone();
     let cmd = request["cmd"].as_str().unwrap_or_default().to_string();
     let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
     let chat = args["conversationId"].as_str().or_else(|| args["id"].as_str()).map(String::from);
-    let result = invoke(app.clone(), cmd.clone(), args).await;
+    let result = invoke(app.clone(), cmd.clone(), args, assistant).await;
     if result.is_ok() && changes_chats(&cmd) {
         let _ = app.emit("remote:conversations-changed", chat.unwrap_or_default());
     }
@@ -160,7 +166,7 @@ async fn socket(mut ws: WebSocket, st: ServerState) {
             incoming = ws.recv() => match incoming {
                 Some(Ok(Message::Text(text))) => {
                     if let Ok(request) = serde_json::from_str::<Value>(&text) {
-                        tokio::spawn(run_command(st.app.clone(), request, replies.clone()));
+                        tokio::spawn(run_command(st.app.clone(), request, replies.clone(), st.assistant));
                     }
                     continue;
                 }
@@ -188,6 +194,22 @@ async fn ws_handler(State(st): State<ServerState>, upgrade: WebSocketUpgrade) ->
     upgrade.max_message_size(48 * 1024 * 1024).on_upgrade(move |ws| socket(ws, st))
 }
 
+/// CiraCode's buttons for switching back to CiraCLI.
+async fn focus_handler(State(st): State<ServerState>, headers: HeaderMap, body: String) -> StatusCode {
+    let expected = format!("Bearer {}", st.token);
+    if headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) != Some(expected.as_str()) {
+        return StatusCode::UNAUTHORIZED;
+    }
+    let Ok(request) = serde_json::from_str::<Value>(&body) else { return StatusCode::BAD_REQUEST };
+    let Some(window) = st.app.get_webview_window("main") else { return StatusCode::CONFLICT };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    let view = if request["view"] == "mcp" { "mcp" } else { "chat" };
+    let _ = st.app.emit("ciracode:focus", json!({ "view": view, "folder": request["folder"].as_str() }));
+    StatusCode::NO_CONTENT
+}
+
 /// The built frontend. It holds nothing private, so it needs no token.
 async fn asset_handler(State(st): State<ServerState>, uri: Uri) -> Response {
     let path = match uri.path() {
@@ -195,15 +217,19 @@ async fn asset_handler(State(st): State<ServerState>, uri: Uri) -> Response {
         other => other.trim_start_matches('/'),
     };
     match st.app.asset_resolver().get(path.to_string()) {
-        Some(asset) => (
-            [
-                (header::CONTENT_TYPE, asset.mime_type),
-                (header::REFERRER_POLICY, "no-referrer".to_string()),
-                (header::X_FRAME_OPTIONS, "DENY".to_string()),
-            ],
-            asset.bytes,
-        )
-            .into_response(),
+        Some(asset) => {
+            // Only CiraCode's sidebar may frame the app, and only the local server it uses.
+            let frames = if st.assistant {
+                (header::CONTENT_SECURITY_POLICY, "frame-ancestors vscode-webview: vscode-file:".to_string())
+            } else {
+                (header::X_FRAME_OPTIONS, "DENY".to_string())
+            };
+            (
+                [(header::CONTENT_TYPE, asset.mime_type), (header::REFERRER_POLICY, "no-referrer".to_string()), frames],
+                asset.bytes,
+            )
+                .into_response()
+        }
         None => (
             StatusCode::NOT_FOUND,
             "The web interface is not built. Run `npm run build` once, then reload.",
@@ -218,6 +244,7 @@ pub async fn start_http_server(
     token: String,
     allow_lan: bool,
     events_tx: broadcast::Sender<String>,
+    assistant: bool,
 ) -> Result<(u16, watch::Sender<()>), String> {
     let ip = if allow_lan { [0, 0, 0, 0] } else { [127, 0, 0, 1] };
     let listener = tokio::net::TcpListener::bind(SocketAddr::from((ip, 0)))
@@ -226,8 +253,12 @@ pub async fn start_http_server(
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
 
     let (stop, mut stopped) = watch::channel(());
-    let state = ServerState { app, token: Arc::new(token), events_tx, stopped: stopped.clone() };
-    let router = Router::new().route("/ws", get(ws_handler)).fallback(asset_handler).with_state(state);
+    let state = ServerState { app, token: Arc::new(token), events_tx, stopped: stopped.clone(), assistant };
+    let mut router = Router::new().route("/ws", get(ws_handler));
+    if assistant {
+        router = router.route("/bridge/focus", post(focus_handler));
+    }
+    let router = router.fallback(asset_handler).with_state(state);
 
     tokio::spawn(async move {
         let _ = axum::serve(listener, router)

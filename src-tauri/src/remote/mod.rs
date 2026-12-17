@@ -5,6 +5,7 @@ use std::net::UdpSocket;
 use std::process::Child;
 use std::sync::{Arc, Mutex};
 
+use crate::app::errors::{AppError, AppResult};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Listener, Manager, State};
 use tokio::sync::{broadcast, watch};
@@ -47,6 +48,15 @@ struct Inner {
 
 pub struct RemoteControlState {
     inner: Arc<Mutex<Inner>>,
+    /// The loopback server for CiraCode's sidebar, apart from Remote Control so
+    /// that stopping one does not stop the other.
+    assistant: Mutex<Option<Assistant>>,
+}
+
+struct Assistant {
+    /// Dropping it stops the server.
+    _server: watch::Sender<()>,
+    file: std::path::PathBuf,
 }
 
 impl Default for RemoteControlState {
@@ -69,6 +79,7 @@ impl Default for RemoteControlState {
                 tunnel_child: None,
                 events_tx,
             })),
+            assistant: Mutex::new(None),
         }
     }
 }
@@ -134,6 +145,7 @@ pub fn attach_event_bridge(app: &AppHandle, state: &RemoteControlState) {
         "agent:activity",
         "agent:media",
         "agent:context",
+        "agent:usage",
         "agent:run-updated",
         "providers:updated",
         "graph:updated",
@@ -147,6 +159,33 @@ pub fn attach_event_bridge(app: &AppHandle, state: &RemoteControlState) {
             let wrapped = format!(r#"{{"type":"event","event":"{}","payload":{}}}"#, event_name, payload);
             let _ = tx.send(wrapped);
         });
+    }
+}
+
+/// Starts the server CiraCode's assistant connects to, once, and tells it where
+/// that is through a file in this user's app data.
+pub fn start_assistant_bridge(app: &AppHandle, dir: &std::path::Path) -> AppResult<()> {
+    let state = app.state::<RemoteControlState>();
+    let mut assistant = state.assistant.lock().unwrap();
+    if assistant.as_ref().is_some_and(|a| a.file.is_file()) {
+        return Ok(());
+    }
+    let token = generate_token();
+    let events = state.inner.lock().unwrap().events_tx.clone();
+    let (port, server) =
+        tauri::async_runtime::block_on(server::start_http_server(app.clone(), token.clone(), false, events, true))
+            .map_err(AppError::Internal)?;
+    std::fs::create_dir_all(dir)?;
+    let file = dir.join("bridge.json");
+    std::fs::write(&file, serde_json::json!({ "port": port, "token": token }).to_string())?;
+    *assistant = Some(Assistant { _server: server, file });
+    Ok(())
+}
+
+/// Forgets the server's address when CiraCLI closes.
+pub fn stop_assistant_bridge(app: &AppHandle) {
+    if let Some(assistant) = app.state::<RemoteControlState>().assistant.lock().unwrap().take() {
+        let _ = std::fs::remove_file(assistant.file);
     }
 }
 
@@ -172,7 +211,7 @@ pub async fn remote_start(
     };
 
     let (port, server) =
-        server::start_http_server(app.clone(), token.clone(), allow_lan, events_tx).await?;
+        server::start_http_server(app.clone(), token.clone(), allow_lan, events_tx, false).await?;
 
     let local_url = format!("http://127.0.0.1:{port}/#token={token}");
     let lan_url = if allow_lan {

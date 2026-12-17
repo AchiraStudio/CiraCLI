@@ -9,6 +9,7 @@ export interface AppSettings {
   deniedRules: string[];
   cliCheckMinutes: number;
   cliAutoUpdate: boolean;
+  ciracodeAutoUpdate: boolean;
 }
 
 export interface CliUpdate {

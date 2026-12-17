@@ -1,5 +1,6 @@
 mod app;
 mod attachments;
+mod ciracode;
 mod conversations;
 mod database;
 mod graph;
@@ -84,6 +85,8 @@ pub fn run() {
             let rc_state = remote::RemoteControlState::default();
             remote::attach_event_bridge(app.handle(), &rc_state);
             app.manage(rc_state);
+            app.manage(ciracode::CiraCode::default());
+            ciracode::start(app.handle().clone());
             let updates_app = app.handle().clone();
             tauri::async_runtime::spawn(providers::updates::run_schedule(updates_app));
             Ok(())
@@ -219,6 +222,12 @@ pub fn run() {
             remote::remote_stop,
             remote::remote_regenerate_token,
             remote::remote_install_cloudflared,
+            ciracode::ciracode_status,
+            ciracode::ciracode_check,
+            ciracode::ciracode_install,
+            ciracode::ciracode_open,
+            ciracode::ciracode_close,
+            ciracode::ciracode_rollback,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -228,6 +237,7 @@ pub fn run() {
             handle.state::<terminal::manager::Terminals>().close_all();
             handle.state::<providers::commands::ActiveRuns>().stop_all();
             handle.state::<remote::RemoteControlState>().stop_all();
+            remote::stop_assistant_bridge(handle);
         }
     });
 }

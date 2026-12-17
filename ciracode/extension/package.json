@@ -1,0 +1,45 @@
+{
+  "name": "ciracli-assistant",
+  "publisher": "ciracli",
+  "displayName": "CiraCLI Assistant",
+  "description": "The CiraCLI chat in CiraCode's sidebar.",
+  "version": "0.1.4",
+  "license": "MIT",
+  "engines": { "vscode": "^1.110.0" },
+  "main": "./extension.js",
+  "extensionKind": ["ui"],
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "viewsContainers": {
+      "secondarySidebar": [{ "id": "ciracli", "title": "CiraCLI", "icon": "icon.svg" }]
+    },
+    "views": {
+      "ciracli": [{ "type": "webview", "id": "ciracli.assistant", "name": "Assistant", "icon": "icon.svg" }]
+    },
+    "commands": [
+      { "command": "ciracli.openChat", "title": "Open Assistant", "category": "CiraCLI" },
+      { "command": "ciracli.askAboutSelection", "title": "Ask CiraCLI About Selection", "category": "CiraCLI" },
+      { "command": "ciracli.openCiraCli", "title": "Switch to CiraCLI Chat", "category": "CiraCLI" },
+      { "command": "ciracli.openMcpHub", "title": "Open MCP Hub", "category": "CiraCLI" }
+    ],
+    "menus": {
+      "editor/context": [
+        { "command": "ciracli.askAboutSelection", "when": "editorHasSelection", "group": "navigation@0" }
+      ]
+    },
+    "keybindings": [{ "command": "ciracli.openChat", "key": "ctrl+alt+i" }],
+    "themes": [
+      { "label": "CiraCode Light", "uiTheme": "vs", "path": "./themes/light.json" },
+      { "label": "CiraCode Dark", "uiTheme": "vs-dark", "path": "./themes/dark.json" }
+    ],
+    "configurationDefaults": {
+      "workbench.colorTheme": "CiraCode Light",
+      "workbench.preferredLightColorTheme": "CiraCode Light",
+      "workbench.preferredDarkColorTheme": "CiraCode Dark",
+      "workbench.activityBar.location": "bottom",
+      "workbench.secondarySideBar.defaultVisibility": "visible",
+      "workbench.startupEditor": "none",
+      "chat.disableAIFeatures": true
+    }
+  }
+}

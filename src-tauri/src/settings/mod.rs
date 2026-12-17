@@ -27,6 +27,8 @@ pub struct AppSettings {
     pub cli_check_minutes: u32,
     /// Install CLI updates by themselves, but only while no agent is running.
     pub cli_auto_update: bool,
+    /// Download CiraCode updates in the background; they apply while it is closed.
+    pub ciracode_auto_update: bool,
 }
 
 impl Default for AppSettings {
@@ -38,6 +40,7 @@ impl Default for AppSettings {
             denied_rules: Vec::new(),
             cli_check_minutes: 5,
             cli_auto_update: true,
+            ciracode_auto_update: true,
         }
     }
 }

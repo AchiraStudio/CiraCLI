@@ -1,3 +1,4 @@
+import type { CiraCodeStatus } from "./ide";
 import { invoke } from "@tauri-apps/api/core";
 
 export interface Project {
@@ -639,6 +640,12 @@ export const api = {
     invoke<SkillSyncReportItem[]>("skill_sync_to_clis", { scope, projectId, targets }),
 
   providerDetect: (refresh = false) => invoke<ProviderStatus[]>("provider_detect", { refresh }),
+  ciracodeStatus: () => invoke<CiraCodeStatus>("ciracode_status"),
+  ciracodeCheck: () => invoke<CiraCodeStatus>("ciracode_check"),
+  ciracodeInstall: () => invoke<CiraCodeStatus>("ciracode_install"),
+  ciracodeOpen: (folder: string | null) => invoke<CiraCodeStatus>("ciracode_open", { folder }),
+  ciracodeClose: () => invoke<void>("ciracode_close"),
+  ciracodeRollback: () => invoke<CiraCodeStatus>("ciracode_rollback"),
   providerUsage: () => invoke<QuotaUsageItem[]>("provider_usage"),
   agentSendPrompt: (params: {
     conversationId: string;

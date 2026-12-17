@@ -15,6 +15,7 @@ import {
 import { usePick } from "../store";
 import { spring } from "../ui/motion";
 import { isRemote } from "../remote-bridge";
+import ModeSwitch from "./ModeSwitch";
 
 const win = getCurrentWindow();
 
@@ -86,6 +87,8 @@ export default function TitleBar() {
         </button>
       </div>
 
+      <div className="titlebar-spacer" data-tauri-drag-region />
+      {!isRemote && <ModeSwitch />}
       <div className="titlebar-spacer" data-tauri-drag-region />
 
       <div className="titlebar-right" data-tauri-drag-region>

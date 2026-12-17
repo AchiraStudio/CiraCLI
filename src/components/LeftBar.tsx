@@ -5,16 +5,13 @@ import {
   ArchiveRestore,
   Check,
   ChevronRight,
-  Cpu,
   ListTodo,
   FolderPlus,
   MessageSquare,
   Pencil,
   Pin,
-  Plug,
   Plus,
   Search,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -78,7 +75,7 @@ function Confirm({ text, action, onYes, onNo }: { text: string; action: string; 
 }
 
 export default function LeftBar() {
-  const { bootstrapping, loadingChats, projects, selectedProjectId, openFolder, selectProject, updateProject, removeProject, conversations, selectedConversationId, activeRuns, newChat, selectConversation, renameConversation, archiveConversation, deleteConversation, setPalette, setCenterView, providers, mcpServers, skills, setNewTaskOpen } = usePick("bootstrapping", "loadingChats", "projects", "selectedProjectId", "openFolder", "selectProject", "updateProject", "removeProject", "conversations", "selectedConversationId", "activeRuns", "newChat", "selectConversation", "renameConversation", "archiveConversation", "deleteConversation", "setPalette", "setCenterView", "providers", "mcpServers", "skills", "setNewTaskOpen");
+  const { bootstrapping, loadingChats, projects, selectedProjectId, openFolder, selectProject, updateProject, removeProject, conversations, selectedConversationId, activeRuns, newChat, selectConversation, renameConversation, archiveConversation, deleteConversation, setPalette, setNewTaskOpen } = usePick("bootstrapping", "loadingChats", "projects", "selectedProjectId", "openFolder", "selectProject", "updateProject", "removeProject", "conversations", "selectedConversationId", "activeRuns", "newChat", "selectConversation", "renameConversation", "archiveConversation", "deleteConversation", "setPalette", "setNewTaskOpen");
 
   const [query, setQuery] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -109,9 +106,6 @@ export default function LeftBar() {
   );
   const live = matching.filter((c) => !c.archived);
   const archived = matching.filter((c) => c.archived);
-  const installedCount = providers.filter((p) => p.installed).length;
-  const activeMcps = mcpServers.filter((s) => s.enabled).length;
-  const activeSkills = skills.filter((s) => s.enabled).length;
 
   async function commitRename(id: string) {
     if (editTitle.trim()) await renameConversation(id, editTitle);
@@ -409,21 +403,6 @@ export default function LeftBar() {
           )}
         </section>
       </div>
-
-      <nav className="side-footer side-nav" aria-label="Tools">
-        <button type="button" onClick={() => setCenterView("mcp")} title={`${activeMcps} MCP servers enabled`}>
-          <Plug size={14} aria-hidden="true" />
-          MCP
-        </button>
-        <button type="button" onClick={() => setCenterView("skills")} title={`${activeSkills} skills enabled`}>
-          <Sparkles size={14} aria-hidden="true" />
-          Skills
-        </button>
-        <button type="button" onClick={() => setCenterView("models")} title={`${installedCount} agents ready`}>
-          <Cpu size={14} aria-hidden="true" />
-          Models
-        </button>
-      </nav>
     </aside>
   );
 }

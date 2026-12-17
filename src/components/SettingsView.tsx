@@ -1,4 +1,5 @@
 /** Run limits, permissions, providers, backups and the activity log. */
+import CiraCodeSettings from "./CiraCodeSettings";
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -488,6 +489,7 @@ export default function SettingsView() {
         </div>
       </div>
       <Limits />
+      <CiraCodeSettings />
       <CliUpdates />
       <Providers />
       <Data />

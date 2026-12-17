@@ -16,7 +16,8 @@ import CommandPalette from "./components/CommandPalette";
 import { useStore, usePick } from "./store";
 import { registerApiName } from "./labels";
 import { spring } from "./ui/motion";
-import { isRemote } from "./remote-bridge";
+import { isAssistant, isRemote } from "./remote-bridge";
+import AssistantApp from "./components/AssistantApp";
 import "@fontsource/poppins/400.css";
 import "@fontsource/poppins/500.css";
 import "@fontsource/poppins/600.css";
@@ -111,6 +112,8 @@ export default function App() {
     className: "stage-view",
     style: { display: centerView === id ? "flex" : "none" },
   });
+
+  if (isAssistant) return <AssistantApp />;
 
   return (
     <MotionConfig reducedMotion="user">

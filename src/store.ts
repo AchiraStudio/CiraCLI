@@ -42,6 +42,8 @@ import {
 } from "./api";
 
 import { modelFor, saveChoice, savedChoices } from "./models";
+import { CiraCodeStatus, contextBlock, ContextKey, EditorContext, samePath } from "./ide";
+import { isAssistant, isRemote } from "./remote-bridge";
 import { tools } from "./tools-api";
 
 export type CenterView = "chat" | "files" | "terminal" | "tasks" | "mcp" | "skills" | "models" | "settings";
@@ -66,6 +68,16 @@ function readCompactAt() {
 }
 export type ChatMode = "chat" | "plan" | "auto";
 export type ThemeMode = "light" | "dark";
+export type AppMode = "chat" | "code";
+const MODE_KEY = "ciracli.mode";
+
+function readMode(): AppMode {
+  try {
+    return localStorage.getItem(MODE_KEY) === "code" ? "code" : "chat";
+  } catch {
+    return "chat";
+  }
+}
 export type PaletteMode = "all" | "workspace";
 
 export interface LiveRunState {
@@ -223,6 +235,15 @@ interface State {
   removeProject: (id: string) => Promise<void>;
 
   openFolder: () => Promise<void>;
+  /** Which of the two ways of working was last chosen; restored at the next start. */
+  mode: AppMode;
+  ciracode: CiraCodeStatus | null;
+  /** Installs CiraCode if need be, then opens it on the current project. */
+  switchMode: (mode: AppMode) => Promise<void>;
+  ciracodeAction: (action: "check" | "install" | "close" | "rollback") => Promise<void>;
+  editorContext: EditorContext | null;
+  contextOff: ContextKey[];
+  toggleContext: (key: ContextKey) => void;
   setPalette: (palette: PaletteMode | null) => void;
   archiveConversation: (id: string, archived: boolean) => Promise<void>;
   newChat: () => void;
@@ -298,6 +319,33 @@ function putStep(parts: Part[], step: Step): Part[] {
   const at = parts.findIndex((p) => p.type === "step" && p.id === step.id);
   const part: Part = { ...step, type: "step" };
   return at < 0 ? [...parts, part] : parts.map((p, i) => (i === at ? part : p));
+}
+
+/** Keeps the sidebar chat on the folder, file and selection open in CiraCode. */
+function followEditor() {
+  let folder = "";
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent || !event.origin.startsWith("vscode-webview://")) return;
+    if (event.data?.type !== "ciracli:context") return;
+    const context = event.data.context as EditorContext;
+    useStore.setState({ editorContext: context });
+    if (event.data.focus) document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
+    if (!context.folder || samePath(context.folder, folder)) return;
+    const { projects, selectProject, registerProject, bootstrapping } = useStore.getState();
+    // Asked again with the next message if the projects are not loaded yet.
+    if (bootstrapping) return;
+    folder = context.folder;
+    const project = projects.find((p) => samePath(p.root, folder));
+    void (project ? selectProject(project.id) : registerProject(folder));
+  });
+  const ready = () => window.parent.postMessage({ type: "ciracli:ready" }, "*");
+  ready();
+  // The first answer can arrive before the projects do.
+  const settle = setInterval(() => {
+    if (useStore.getState().bootstrapping) return;
+    clearInterval(settle);
+    ready();
+  }, 300);
 }
 
 export const useStore = create<State>((set, get) => {
@@ -588,8 +636,10 @@ export const useStore = create<State>((set, get) => {
     setCenterView: (centerView) => set({ centerView }),
     setFilesTab: (filesTab) => set({ filesTab }),
     setReviewFile: (reviewFile) => set({ reviewFile }),
-    openChangeReview: (rel = null) =>
-      set({ centerView: "files", filesTab: "review", reviewFile: rel }),
+    openChangeReview: (rel = null) => {
+      if (isAssistant) return void window.parent.postMessage({ type: "ciracli:openChanges", path: rel }, "*");
+      set({ centerView: "files", filesTab: "review", reviewFile: rel });
+    },
     openProjectIntelligence: () =>
       set({ centerView: "files", filesTab: "intelligence" }),
     toggleLeft: () => set((s) => ({ leftOpen: !s.leftOpen })),
@@ -820,6 +870,18 @@ export const useStore = create<State>((set, get) => {
                 : s,
             );
           });
+          if (isAssistant) followEditor();
+          else if (!isRemote) {
+            await listen<CiraCodeStatus>("ciracode:status", ({ payload }) => set({ ciracode: payload }));
+            // CiraCode's "CiraCLI Chat" and "MCP Hub" buttons.
+            await listen<{ view: "chat" | "mcp"; folder: string | null }>("ciracode:focus", async ({ payload }) => {
+              remember(MODE_KEY, "chat");
+              set({ mode: "chat" });
+              const project = get().projects.find((p) => payload.folder && samePath(p.root, payload.folder));
+              if (project) await get().selectProject(project.id);
+              set({ centerView: payload.view });
+            });
+          }
           await listen<AgentUsageEvent>("agent:usage", ({ payload }) => {
             set((s) => {
               const run = s.activeRuns[payload.conversationId];
@@ -904,6 +966,13 @@ export const useStore = create<State>((set, get) => {
         });
 
         api.providerUsage().then((quotaUsage) => set({ quotaUsage })).catch(() => {});
+        if (!isRemote) {
+          api.ciracodeStatus().then((ciracode) => {
+            set({ ciracode });
+            // Back to where the user left off, without downloading anything unasked.
+            if (get().mode === "code" && ciracode.installed && !ciracode.running) void get().switchMode("code");
+          }, () => {});
+        }
         // Quota windows move while agents work, not only when they finish.
         setInterval(() => {
           if (Object.keys(get().activeRuns).length === 0) return;
@@ -948,6 +1017,33 @@ export const useStore = create<State>((set, get) => {
         loadProjectSideData(p.id);
         await loadConversations(p.id).finally(() => set({ loadingChats: false }));
         await refreshStatsAndFiles();
+      }),
+
+    mode: readMode(),
+    ciracode: null,
+    editorContext: null,
+    contextOff: [],
+    toggleContext: (key) =>
+      set((s) => ({
+        contextOff: s.contextOff.includes(key) ? s.contextOff.filter((k) => k !== key) : [...s.contextOff, key],
+      })),
+
+    switchMode: (mode) =>
+      guard(async () => {
+        remember(MODE_KEY, mode);
+        set({ mode });
+        if (mode === "chat") return;
+        let status = await api.ciracodeStatus();
+        if (!status.installed) status = await api.ciracodeInstall();
+        const project = get().projects.find((p) => p.id === get().selectedProjectId);
+        set({ ciracode: await api.ciracodeOpen(project?.root ?? null) });
+      }),
+
+    ciracodeAction: (action) =>
+      guard(async () => {
+        if (action === "close") return api.ciracodeClose();
+        const run = { check: api.ciracodeCheck, install: api.ciracodeInstall, rollback: api.ciracodeRollback };
+        set({ ciracode: await run[action]() });
       }),
 
     openFolder: () =>
@@ -1117,7 +1213,12 @@ export const useStore = create<State>((set, get) => {
       }),
 
     sendPrompt: async (prompt, attachments = [], options) => {
-      const clean = prompt.trim();
+      const typed = prompt.trim();
+      // In CiraCode's sidebar the message carries what the user is looking at.
+      const clean =
+        isAssistant && typed && !typed.startsWith("/")
+          ? typed + contextBlock(get().editorContext, get().contextOff)
+          : typed;
       const currentCid = options?.conversationId ?? get().selectedConversationId;
       if (!clean && attachments.length === 0) {
         return { ok: false, conversationId: currentCid };
@@ -1342,6 +1443,7 @@ export const useStore = create<State>((set, get) => {
 
     openFilePreview: (relPath) =>
       guard(async () => {
+        if (isAssistant) return void window.parent.postMessage({ type: "ciracli:openFile", path: relPath }, "*");
         const pid = get().selectedProjectId;
         if (!pid) return;
         const preview = /\.(png|jpe?g|gif|webp|bmp|svg|ico|avif)$/i.test(relPath)
