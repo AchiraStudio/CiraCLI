@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.5 - 2026-12-17
+
+### Better
+
+- Settings is split into Updates, Agents and Data, with one labelled row and switch per option.
+- CiraCLI's own update is in Settings, with **Check now**, download progress and any error. It was on the Models page.
+- CiraCLI looks for its own updates every hour instead of every four.
+- Agent CLIs that are up to date no longer offer **Update**.
+
+### Fixed
+
+- Changing a setting in one card could undo a change made in another.
+
 ## 0.1.4 - 2026-12-17
 
 ### New
