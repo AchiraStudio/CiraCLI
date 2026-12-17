@@ -321,6 +321,25 @@ function putStep(parts: Part[], step: Step): Part[] {
   return at < 0 ? [...parts, part] : parts.map((p, i) => (i === at ? part : p));
 }
 
+const LAYOUT_KEY = "ciracli.layout";
+
+/** Where the desktop window was left: sidebars, view and open chat. */
+interface Layout {
+  leftOpen?: boolean;
+  rightOpen?: boolean;
+  view?: CenterView;
+  conversation?: string | null;
+}
+
+function readLayout(): Layout {
+  try {
+    return isRemote ? {} : (JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? "{}") as Layout);
+  } catch {
+    return {};
+  }
+}
+const savedLayout = readLayout();
+
 /** Keeps the sidebar chat on the folder, file and selection open in CiraCode. */
 function followEditor() {
   let folder = "";
@@ -347,6 +366,8 @@ function followEditor() {
     ready();
   }, 300);
 }
+
+let following = false;
 
 export const useStore = create<State>((set, get) => {
   const guard = async (fn: () => Promise<void>) => {
@@ -606,11 +627,11 @@ export const useStore = create<State>((set, get) => {
     skillDirs: [],
     discoveredSkills: [],
     stats: null,
-    centerView: "chat",
+    centerView: savedLayout.view ?? "chat",
     filesTab: "review",
     reviewFile: null,
-    leftOpen: true,
-    rightOpen: true,
+    leftOpen: savedLayout.leftOpen ?? true,
+    rightOpen: savedLayout.rightOpen ?? true,
     modelModalOpen: false,
     remoteModalOpen: false,
     remoteStatus: null,
@@ -988,7 +1009,29 @@ export const useStore = create<State>((set, get) => {
         }
         await loadConversations(firstProj);
         await refreshStatsAndFiles();
-      }).finally(() => set({ bootstrapping: false })),
+        const lastChat = savedLayout.conversation;
+        if (lastChat && get().conversations.some((c) => c.id === lastChat)) {
+          const view = get().centerView;
+          await get().selectConversation(lastChat);
+          // Opening a chat shows it; stay on the view that was left.
+          set({ centerView: view });
+        }
+      }).finally(() => {
+        set({ bootstrapping: false });
+        if (isRemote || following) return;
+        following = true;
+        useStore.subscribe((s) => {
+          remember(
+            LAYOUT_KEY,
+            JSON.stringify({
+              leftOpen: s.leftOpen,
+              rightOpen: s.rightOpen,
+              view: s.centerView,
+              conversation: s.selectedConversationId,
+            } satisfies Layout),
+          );
+        });
+      }),
 
     registerProject: (path) =>
       guard(async () => {
