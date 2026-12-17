@@ -24,6 +24,7 @@ Antigravity and the rest.
 | --- | --- |
 | **Chat** | Any agent, in a project or on its own. Attachments in, pictures out, each tool step shown as it happens. Fork a chat or hand it to another agent. |
 | **Context** | See what goes with every request. Pin files, exclude paths, switch layers off, edit the summary. Long chats compact themselves. |
+| **CiraCode** | A code editor built from Code - OSS, installed and updated by CiraCLI, with the same chat in its sidebar. One click between Chat and Code. See [CiraCode](docs/ciracode.md). |
 | **Review** | Diffs, staging, commits, branches, pull and push, checkpoints, and your build and test commands. |
 | **Tasks** | Plan a goal, approve the steps, run them side by side in git worktrees, then accept, revise or reject. |
 | **Tools** | MCP servers and skills managed in one place, built-in terminals, a code map, usage limits. |

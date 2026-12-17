@@ -78,7 +78,10 @@ fn channel() -> (String, bool) {
 
 fn get(url: &str, timeout: Duration) -> AppResult<ureq::http::Response<ureq::Body>> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(timeout)).build().into();
-    agent.get(url).call().map_err(|e| fail(format!("Could not reach the CiraCode release: {e}")))
+    agent.get(url).call().map_err(|e| match e {
+        ureq::Error::StatusCode(404) => fail("No CiraCode release has been published yet."),
+        e => fail(format!("Could not reach the CiraCode release: {e}")),
+    })
 }
 
 fn small_file(url: &str) -> AppResult<Vec<u8>> {

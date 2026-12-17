@@ -28,7 +28,7 @@ export default function ModeSwitch() {
           title={id === "code" ? title : "CiraCLI Chat"}
           onClick={() => void switchMode(id)}
         >
-          {mode === id && <motion.span layoutId="mode-pill" className="seg-pill" transition={spring} />}
+          {mode === id && <motion.span layoutId="app-mode-pill" className="seg-pill" transition={spring} />}
           {id === "chat" ? (
             <MessageSquare size={12} aria-hidden="true" />
           ) : busy ? (

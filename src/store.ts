@@ -1033,10 +1033,17 @@ export const useStore = create<State>((set, get) => {
         remember(MODE_KEY, mode);
         set({ mode });
         if (mode === "chat") return;
-        let status = await api.ciracodeStatus();
-        if (!status.installed) status = await api.ciracodeInstall();
-        const project = get().projects.find((p) => p.id === get().selectedProjectId);
-        set({ ciracode: await api.ciracodeOpen(project?.root ?? null) });
+        try {
+          const status = await api.ciracodeStatus();
+          if (!status.installed) await api.ciracodeInstall();
+          const project = get().projects.find((p) => p.id === get().selectedProjectId);
+          set({ ciracode: await api.ciracodeOpen(project?.root ?? null) });
+        } catch (e) {
+          // An editor that would not open is not the mode to come back to.
+          remember(MODE_KEY, "chat");
+          set({ mode: "chat" });
+          throw e;
+        }
       }),
 
     ciracodeAction: (action) =>

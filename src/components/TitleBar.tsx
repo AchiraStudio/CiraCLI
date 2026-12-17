@@ -87,9 +87,9 @@ export default function TitleBar() {
         </button>
       </div>
 
-      <div className="titlebar-spacer" data-tauri-drag-region />
-      {!isRemote && <ModeSwitch />}
-      <div className="titlebar-spacer" data-tauri-drag-region />
+      <div className="titlebar-spacer" data-tauri-drag-region>
+        {!isRemote && <ModeSwitch />}
+      </div>
 
       <div className="titlebar-right" data-tauri-drag-region>
         {remoteStatus?.running && (

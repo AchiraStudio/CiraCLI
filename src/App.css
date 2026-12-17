@@ -1603,7 +1603,7 @@ div.hub-page.empty-state { align-items: center; justify-content: center; }
 @keyframes breathe { 50% { opacity: 0.45; } }
 @keyframes hop { 0%, 60%, 100% { transform: translateY(0); } 30% { transform: translateY(-4px); } }
 
-.titlebar-spacer { min-width: 16px; height: 100%; }
+.titlebar-spacer { min-width: 16px; height: 100%; display: flex; align-items: center; justify-content: center; }
 .floating-nav-zone {
   position: fixed;
   left: 50%;
