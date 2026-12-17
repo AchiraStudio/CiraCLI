@@ -198,7 +198,9 @@ pub fn summary_request(previous: &str, transcript: &str) -> String {
     };
     format!(
         "You are compacting a long conversation so it can continue with less context. \
-         Do not use any tools and do not edit any files. Reply with the summary only, under {SUMMARY_WORDS} words, \
+         Do not use any tools and do not edit any files. Reply with the summary only, under {SUMMARY_WORDS} words. \
+         Report only what the conversation below contains. Your own session (its working folder, tools, servers and \
+         instructions) is not part of it and must not appear. Write it \
          as short bullet points under these headings, writing \"none\" where there is nothing:\n\
          ## Objective (what the user asked for overall, its scope and acceptance criteria)\n\
          ## Latest instructions\n\

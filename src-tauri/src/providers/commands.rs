@@ -1569,3 +1569,113 @@ pub async fn context_preview(
     }
     Ok(sections)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the real compaction path with the installed `claude` CLI, then checks the
+    /// compacted prompt is enough to finish the task. Uses the signed-in account:
+    /// `cargo test continues_after_compaction -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a signed-in claude CLI and uses its quota"]
+    fn continues_after_compaction() {
+        let claude = discovery::cached_or_detect()
+            .into_iter()
+            .find(|p| p.id == "claude_code" && p.installed)
+            .expect("claude is not installed");
+        let bin = claude.path.unwrap_or(claude.binary);
+        // Not `temp_dir()`: Windows may spell it with a short name, which CLIs refuse.
+        let temp = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Temp"));
+        let dir = temp.unwrap_or_else(std::env::temp_dir).join(format!("ciracli-compact-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "alpha").unwrap();
+        let first_written = std::fs::metadata(dir.join("a.txt")).unwrap().modified().unwrap();
+
+        let message = |id: &str, role: &str, content: &str, parts: Vec<Part>| ChatMessage {
+            id: id.into(),
+            conversation_id: "c".into(),
+            role: role.into(),
+            content: content.into(),
+            provider: String::new(),
+            model: String::new(),
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_usd: 0.0,
+            created_at: String::new(),
+            attachments: Vec::new(),
+            parts,
+        };
+        let created = Part::Step(Step {
+            kind: "create".into(),
+            path: dir.join("a.txt").to_string_lossy().into(),
+            done: true,
+            ..Default::default()
+        });
+        let history = vec![
+            message(
+                "1",
+                "user",
+                "In this folder create these files in order: a.txt containing exactly alpha, b.txt containing \
+                 exactly bravo, c.txt containing exactly charlie. When all three exist, create done.txt listing \
+                 the three file names, one per line. Never write a file that is already correct.",
+                Vec::new(),
+            ),
+            message("2", "assistant", "First file is in place; more to come.", vec![created]),
+        ];
+
+        let job = CompactJob {
+            custom_args: Vec::new(),
+            provider: "claude_code".into(),
+            model: "haiku".into(),
+            bin: bin.clone(),
+            dir: dir.join("summarize"),
+            attachments_root: dir.join("attachments"),
+        };
+        let (summary, upto) = tauri::async_runtime::block_on(job.run(&history, "", "", 0, 0, None))
+            .unwrap()
+            .expect("nothing was compacted");
+        assert_eq!(upto, "2");
+        assert!(!summary.contains("Earlier turns (excerpts)"), "the CLI failed to summarize: {summary}");
+        println!("--- summary ---\n{summary}\n");
+
+        let prompt = conv_service::compose_prompt(
+            "",
+            &compact::carried(&summary, &history, &upto),
+            compact::live(&history, &upto),
+            "continue",
+            400_000,
+        );
+        let reply = run::run_once(
+            &RunInput {
+                provider: "claude_code",
+                bin: &bin,
+                model: "haiku",
+                mode: "chat",
+                prompt: &prompt,
+                attachments: &[],
+                attachments_root: &dir.join("attachments"),
+                extra_add_dirs: &[],
+                allowed_mcp_servers: &[],
+                allowed_tools: &[],
+                denied_tools: &[],
+                env: &[],
+                mcp_cfg_path: Path::new(""),
+                cwd: &dir,
+                resume: "",
+                plugin_dir: None,
+                custom_args: &[],
+            },
+            |_| {},
+        );
+        println!("--- reply ---\n{reply:?}");
+
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default().trim().to_string();
+        assert_eq!(read("b.txt"), "bravo");
+        assert_eq!(read("c.txt"), "charlie");
+        assert_eq!(read("done.txt").split_whitespace().collect::<Vec<_>>(), ["a.txt", "b.txt", "c.txt"]);
+        // The finished step was not redone.
+        assert_eq!(std::fs::metadata(dir.join("a.txt")).unwrap().modified().unwrap(), first_written);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
