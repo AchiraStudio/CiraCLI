@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [main, "beta/**"]
+    branches: [main, beta]
     paths: ["ciracode/**", ".github/workflows/ciracode.yml"]
   pull_request:
     paths: ["ciracode/**", ".github/workflows/ciracode.yml"]
