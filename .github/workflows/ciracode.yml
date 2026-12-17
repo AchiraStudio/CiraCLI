@@ -79,6 +79,16 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm install --frozen-lockfile
 
+      # Upstream strips the signatures that editing an exe invalidated, and the
+      # runner does not have the Windows SDK's signtool on PATH.
+      - name: Put signtool on PATH
+        shell: pwsh
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName | Select-Object -Last 1
+          if (-not $signtool) { throw "No signtool in the Windows SDK." }
+          $signtool.DirectoryName | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
       - name: Build
         working-directory: vscode
         env:
