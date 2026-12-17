@@ -16,6 +16,7 @@ with CiraCLI's branding. It is made and distributed by the CiraCLI project.
 
 - Product name, icons, identifiers and data folder.
 - The extension gallery is [Open VSX](https://open-vsx.org).
+- The built-in GitHub Copilot extension is left out of the build.
 - CiraCLI adds its assistant as an extension. No other source changes.
 
 CiraCode is not Visual Studio Code and is not affiliated with or endorsed by Microsoft.

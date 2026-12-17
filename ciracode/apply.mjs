@@ -19,6 +19,16 @@ function replace(root, target, source) {
   copyFileSync(source, path);
 }
 
+// CiraCode ships its own assistant, so the built-in GitHub Copilot extension is left
+// out of the build. Upstream's packaging already skips it everywhere else.
+function dropCopilot(root) {
+  const path = join(root, "build", "gulpfile.vscode.ts");
+  const source = readFileSync(path, "utf8");
+  const without = source.replace(/^[ \t]*compileCopilotExtensionBuildTask,\r?\n/m, "");
+  if (without === source) throw new Error("Upstream changed how it builds the Copilot extension; update apply.mjs.");
+  writeFileSync(path, without);
+}
+
 function brandSource(root) {
   const product = join(root, "product.json");
   const merged = { ...json(product), ...json(join(here, "product.json")) };
@@ -33,6 +43,7 @@ function brandSource(root) {
   for (const theme of ["light", "dark", "hcLight", "hcDark"]) {
     replace(root, `src/vs/workbench/browser/parts/editor/media/letterpress-${theme}.svg`, join(icons, `letterpress-${theme}.svg`));
   }
+  dropCopilot(root);
   console.log(`Branded the source as CiraCode ${version}.`);
 }
 
