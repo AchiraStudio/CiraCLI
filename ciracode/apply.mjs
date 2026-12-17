@@ -29,6 +29,32 @@ function dropCopilot(root) {
   writeFileSync(path, without);
 }
 
+function patch(root, target, find, to) {
+  const path = join(root, target);
+  const source = readFileSync(path, "utf8");
+  const patched = source.replace(find, to);
+  if (patched === source) throw new Error(`Upstream changed ${target}; update apply.mjs.`);
+  writeFileSync(path, patched);
+}
+
+// Upstream refuses any extension it cannot check with Microsoft's verifier, which is not
+// open source and does not accept Open VSX signatures. So the check is off unless the
+// user turns extensions.verifySignature on. VSCodium does the same.
+export function allowOpenVsxExtensions(root) {
+  patch(
+    root,
+    "src/vs/platform/extensionManagement/node/extensionManagementService.ts",
+    "verifySignature = isBoolean(value) ? value : true;",
+    "verifySignature = value === true;",
+  );
+  patch(
+    root,
+    "src/vs/workbench/contrib/extensions/browser/extensions.contribution.ts",
+    /(\[VerifyExtensionSignatureConfigKey\]: \{[^}]*?default: )true/,
+    "$1false",
+  );
+}
+
 function brandSource(root) {
   const product = join(root, "product.json");
   const merged = { ...json(product), ...json(join(here, "product.json")) };
@@ -44,6 +70,7 @@ function brandSource(root) {
     replace(root, `src/vs/workbench/browser/parts/editor/media/letterpress-${theme}.svg`, join(icons, `letterpress-${theme}.svg`));
   }
   dropCopilot(root);
+  allowOpenVsxExtensions(root);
   console.log(`Branded the source as CiraCode ${version}.`);
 }
 

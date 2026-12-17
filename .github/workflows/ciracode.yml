@@ -123,7 +123,9 @@ jobs:
             npx --yes @tauri-apps/cli@2 signer sign ciracode-win32-x64.json > /dev/null
           fi
 
+      # Kept when the smoke test fails too, so the build can be tried by hand.
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: ciracode-${{ steps.pin.outputs.version }}
           path: |
