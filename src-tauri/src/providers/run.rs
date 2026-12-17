@@ -510,7 +510,7 @@ impl StreamState {
                         if let Some(mut step) = self.timeline.find(tool_id).cloned() {
                             step.done = true;
                             step.failed = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
-                            step.images = images;
+                            step.images.extend(images);
                             if step.kind == "command" || step.failed {
                                 let output = content.as_str().map(String::from).unwrap_or_else(|| {
                                     items.iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n")

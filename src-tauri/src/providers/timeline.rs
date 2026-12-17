@@ -59,6 +59,39 @@ impl Timeline {
         }
     }
 
+    /// Gives every file no step has claimed to the step that produced it, so it is
+    /// shown there instead of after the whole reply. The step that names the file
+    /// wins, else the last one able to write files. Files the reply already embeds
+    /// stay where they are. Returns the steps that changed.
+    pub fn place_files(&mut self, files: &[String], reply: &str) -> Vec<Step> {
+        let mut changed = Vec::new();
+        for name in files {
+            let claimed =
+                self.parts.iter().any(|p| matches!(p, Part::Step(s) if s.images.contains(name)));
+            let embedded = reply.split("](").skip(1).any(|target| {
+                target.split(')').next().is_some_and(|t| t.trim_matches(['<', '>']).ends_with(name.as_str()))
+            });
+            if claimed || embedded {
+                continue;
+            }
+            let mentions = |s: &Step| [&s.path, &s.title, &s.detail, &s.output].iter().any(|t| t.contains(name.as_str()));
+            let writes = |p: &Part| matches!(p, Part::Step(s) if !matches!(s.kind.as_str(), "read" | "search" | "thinking"));
+            let target = self
+                .parts
+                .iter()
+                .rposition(|p| writes(p) && matches!(p, Part::Step(s) if mentions(s)))
+                .or_else(|| self.parts.iter().rposition(writes));
+            if let Some(index) = target
+                && let Part::Step(s) = &mut self.parts[index]
+            {
+                s.images.push(name.clone());
+                changed.retain(|c: &Step| c.id != s.id);
+                changed.push(s.clone());
+            }
+        }
+        changed
+    }
+
     pub fn find(&self, id: &str) -> Option<&Step> {
         self.parts.iter().rev().find_map(|p| match p {
             Part::Step(s) if s.id == id => Some(s),
@@ -221,6 +254,34 @@ mod tests {
         assert_eq!((run.kind.as_str(), run.title.as_str()), ("command", "npm test"));
         let mcp = step_for("3", "mcp__blender__look", &Value::Null);
         assert_eq!(mcp.title, "blender · look");
+    }
+
+    #[test]
+    fn puts_files_on_the_step_that_made_them() {
+        let step = |id: &str, kind: &str, detail: &str| Step {
+            id: id.into(),
+            kind: kind.into(),
+            detail: detail.into(),
+            ..Default::default()
+        };
+        let mut t = Timeline::default();
+        t.text("Drawing.");
+        t.step(step("a", "command", "python plot.py --out chart.png"));
+        t.text("Then a diagram.");
+        t.step(step("b", "command", "render"));
+        t.step(step("c", "read", "chart.png"));
+        let files = ["chart.png".to_string(), "diagram.svg".to_string(), "logo.png".to_string()];
+        let changed = t.place_files(&files, "Here is ![logo](assets/logo.png).");
+        let images = |t: &Timeline, id: &str| t.find(id).unwrap().images.clone();
+        // Named by the first command; the read that also names it cannot write files.
+        assert_eq!(images(&t, "a"), ["chart.png"]);
+        // Named by nothing: the last step able to write files.
+        assert_eq!(images(&t, "b"), ["diagram.svg"]);
+        // The embedded logo stays in the text.
+        assert!(images(&t, "c").is_empty());
+        assert_eq!(changed.len(), 2);
+        // Placing again moves and duplicates nothing.
+        assert!(t.place_files(&files[..2], "").is_empty());
     }
 
     #[test]

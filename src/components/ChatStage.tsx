@@ -37,7 +37,7 @@ import AttachmentStrip from "./AttachmentStrip";
 import Composer from "./Composer";
 import QueuedMessages from "./QueuedMessages";
 import Markdown from "./Markdown";
-import Timeline from "./Timeline";
+import Timeline, { unplacedFiles } from "./Timeline";
 import ContextModal from "./ContextModal";
 
 const PROJECT_STARTERS = [
@@ -174,6 +174,7 @@ const Message = memo(function Message({
   }
 
   const parts = message.parts ?? [];
+  const rest = unplacedFiles(parts, attachments, message.content);
   return (
     <motion.article className="msg assistant" {...rise} aria-label={providerLabel(message.provider)}>
       {parts.length > 0 ? (
@@ -183,7 +184,7 @@ const Message = memo(function Message({
           <Markdown text={message.content} attachments={message.attachments} />
         </div>
       )}
-      {attachments.length > 0 && <AttachmentStrip attachments={attachments} gallery />}
+      <AttachmentStrip attachments={rest} gallery />
       <div className="msg-tools">
         <CopyAction text={message.content} />
         {fork}
@@ -342,7 +343,14 @@ function Working({
   return (
     <motion.article className="msg assistant" {...rise} aria-label={providerLabel(provider)}>
       <Timeline parts={parts} attachments={attachments} live />
-      {attachments.length > 0 && <AttachmentStrip attachments={attachments} gallery />}
+      <AttachmentStrip
+        attachments={unplacedFiles(
+          parts,
+          attachments,
+          parts.map((p) => (p.type === "text" ? p.text : "")).join(""),
+        )}
+        gallery
+      />
       <div className="working-line">
         <span className="typing" aria-hidden="true">
           <i />

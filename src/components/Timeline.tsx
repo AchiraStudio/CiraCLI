@@ -14,7 +14,7 @@ import {
   Wrench,
 } from "lucide-react";
 import type { Attachment, Part, Step } from "../api";
-import { ImageLightbox, useImagePreview } from "./AttachmentStrip";
+import AttachmentStrip from "./AttachmentStrip";
 import Markdown from "./Markdown";
 
 type Group = { type: "text"; key: string; text: string } | { type: "steps"; key: string; steps: Step[] };
@@ -25,7 +25,8 @@ function groupParts(parts: Part[]): Group[] {
     const last = groups[groups.length - 1];
     if (part.type === "text") {
       if (part.text.trim()) groups.push({ type: "text", key: `t${i}`, text: part.text });
-    } else if (last?.type === "steps") {
+    } else if (last?.type === "steps" && !last.steps[last.steps.length - 1].images?.length) {
+      // A step with files ends its group, so they appear right under it.
       last.steps.push(part);
     } else {
       groups.push({ type: "steps", key: part.id, steps: [part] });
@@ -35,6 +36,15 @@ function groupParts(parts: Part[]): Group[] {
 }
 
 const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
+
+/** The files no step produced and the reply does not embed: these follow the whole reply. */
+export function unplacedFiles(parts: Part[], attachments: Attachment[], text: string) {
+  const placed = new Set(parts.flatMap((p) => (p.type === "step" ? (p.images ?? []) : [])));
+  const embedded = new Set(
+    [...text.matchAll(/!\[[^\]]*\]\(<?([^)>]+)>?\)/g)].map((m) => fileName(m[1].trim()).toLowerCase()),
+  );
+  return attachments.filter((a) => !placed.has(a.name) && !embedded.has(a.name.toLowerCase()));
+}
 
 function files(steps: Step[]) {
   const names = [...new Set(steps.map((s) => fileName(s.path) || s.title))];
@@ -124,22 +134,6 @@ function StepRow({ step, live }: { step: Step; live: boolean }) {
   );
 }
 
-function StepThumb({ att }: { att: Attachment }) {
-  const src = useImagePreview(att.path, true);
-  const [open, setOpen] = useState(false);
-  if (!src) return null;
-  return (
-    <>
-      <button type="button" className="step-thumb" onClick={() => setOpen(true)} title={att.name}>
-        <img src={src} alt={att.name} draggable={false} />
-      </button>
-      <AnimatePresence>
-        {open && <ImageLightbox att={att} src={src} onClose={() => setOpen(false)} />}
-      </AnimatePresence>
-    </>
-  );
-}
-
 function StepGroup({
   steps,
   live,
@@ -157,7 +151,7 @@ function StepGroup({
   const removed = steps.reduce((n, s) => n + s.removed, 0);
   const changed = steps.some((s) => s.kind === "edit" || s.kind === "create");
   const names = new Set(steps.flatMap((s) => s.images ?? []));
-  const thumbs = attachments.filter((a) => names.has(a.name)).slice(-3);
+  const produced = attachments.filter((a) => names.has(a.name));
   const summary = summarize(steps);
   return (
     <div className={open ? "step-group open" : "step-group"}>
@@ -171,9 +165,6 @@ function StepGroup({
           {!open && <Counts added={added} removed={removed} />}
           <ChevronRight size={13} aria-hidden="true" className="step-chev" />
         </button>
-        {thumbs.map((a) => (
-          <StepThumb key={a.path} att={a} />
-        ))}
       </div>
       <AnimatePresence initial={false}>
         {open && (
@@ -197,6 +188,7 @@ function StepGroup({
           </motion.div>
         )}
       </AnimatePresence>
+      <AttachmentStrip attachments={produced} gallery />
     </div>
   );
 }

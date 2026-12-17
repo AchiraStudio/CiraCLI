@@ -991,6 +991,8 @@ pub async fn execute_prompt(
                         }
                     });
                     let mut last_scan: Option<Instant> = None;
+                    let mut scan_gap = Duration::ZERO;
+                    let mut scan_due = false;
                     let mut exited_at: Option<Instant> = None;
                     let began = Instant::now();
                     let mut saved_at = Instant::now();
@@ -1007,7 +1009,7 @@ pub async fn execute_prompt(
                             save_partial(&app_clone, &run_id, &state.timeline.parts);
                         }
                         let line = match line_rx.recv_timeout(Duration::from_millis(400)) {
-                            Ok(line) => line,
+                            Ok(line) => Some(line),
                             Err(RecvTimeoutError::Disconnected) => break,
                             Err(RecvTimeoutError::Timeout) => {
                                 if matches!(child.try_wait(), Ok(Some(_)))
@@ -1015,13 +1017,18 @@ pub async fn execute_prompt(
                                 {
                                     break;
                                 }
-                                continue;
+                                None
                             }
                         };
-                        raw_out.push_str(&line);
-                        raw_out.push('\n');
-                        let mut saw_tool = false;
-                        for ev in state.feed_line(&prov_id, &line) {
+                        let events = match &line {
+                            Some(line) => {
+                                raw_out.push_str(line);
+                                raw_out.push('\n');
+                                state.feed_line(&prov_id, line)
+                            }
+                            None => Vec::new(),
+                        };
+                        for ev in events {
                             match ev {
                                 StreamEvent::Text(chunk) => {
                                     let _ = app_clone.emit(
@@ -1040,7 +1047,7 @@ pub async fn execute_prompt(
                                 }
                                 StreamEvent::Step(step) => {
                                     if step.kind != "thinking" {
-                                        saw_tool = true;
+                                        scan_due = true;
                                     }
                                     let _ = app_clone.emit(
                                         "agent:activity",
@@ -1071,9 +1078,12 @@ pub async fn execute_prompt(
                                     );
                                 }
                             }
-                            // Walking a large project is slow, so not after every tool call.
-                            if saw_tool && last_scan.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
-                                last_scan = Some(Instant::now());
+                            // Walking a large project is slow, so the scan waits in
+                            // proportion to how long the last one took.
+                            if scan_due && last_scan.is_none_or(|t| t.elapsed() >= scan_gap) {
+                                scan_due = false;
+                                let scan_began = Instant::now();
+                                let mut made: Vec<String> = Vec::new();
                                 let mut live_found = attachments::service::changed_media(&cwd, started_at);
                                 if let Some(ref agy_cid) = state.agy_conversation_id
                                     && let Some(brain) = agy_brain_dir(agy_cid)
@@ -1118,8 +1128,18 @@ pub async fn execute_prompt(
                                                 attachment: &att,
                                             },
                                         );
+                                        made.push(att.name);
                                     }
                                 }
+                                // Show each file under the step that wrote it.
+                                for step in state.timeline.place_files(&made, "") {
+                                    let _ = app_clone.emit(
+                                        "agent:activity",
+                                        AgentActivityEvent { conversation_id: &conv_id, step: &step },
+                                    );
+                                }
+                                last_scan = Some(Instant::now());
+                                scan_gap = (scan_began.elapsed() * 10).max(Duration::from_millis(700));
                             }
                         }
                     }
@@ -1163,9 +1183,14 @@ pub async fn execute_prompt(
                 let timed_out = rh.timed_out.load(Ordering::SeqCst);
                 if cancelled || timed_out {
                     let note = if timed_out { limit_note.as_str() } else { "[Run cancelled by user]" };
-                    if let Some(ref ob) = outbox {
-                        let _ = std::fs::remove_dir_all(ob);
-                    }
+                    // Files the user already saw appear stay with the partial reply.
+                    let kept = outbox.as_deref().map(|ob| {
+                        let kept = attachments::service::collect_outputs(ob, Vec::new());
+                        if kept.is_empty() {
+                            let _ = std::fs::remove_dir_all(ob);
+                        }
+                        kept
+                    });
                     let partial = state.final_text();
                     let text = format!("{partial}\n\n{note}").trim().to_string();
                     return RunOutcome {
@@ -1174,7 +1199,7 @@ pub async fn execute_prompt(
                         reply_text: text,
                         cost_usd: state.cost_usd,
                         new_files: diff_files,
-                        attachments: Vec::new(),
+                        attachments: kept.unwrap_or_default(),
                         was_cancelled: cancelled,
                         parts: std::mem::take(&mut state.timeline).finish(note),
                     };
@@ -1242,6 +1267,8 @@ pub async fn execute_prompt(
                         } else {
                             conv_service::estimate_tokens(&txt)
                         };
+                        let names: Vec<String> = out_attachments.iter().map(|a| a.name.clone()).collect();
+                        state.timeline.place_files(&names, &txt);
                         let parts = std::mem::take(&mut state.timeline).finish(&txt);
                         RunOutcome {
                             reply_text: txt,
@@ -1263,6 +1290,8 @@ pub async fn execute_prompt(
                             raw_out.trim().to_string()
                         };
                         let failure = format!("`{prov_id}` exited with code {:?}.\n\n```\n{}\n```", st.code(), detail);
+                        let names: Vec<String> = out_attachments.iter().map(|a| a.name.clone()).collect();
+                        state.timeline.place_files(&names, &failure);
                         let parts = std::mem::take(&mut state.timeline).finish(&failure);
                         RunOutcome {
                             reply_text: failure,

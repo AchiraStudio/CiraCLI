@@ -979,11 +979,6 @@ kbd {
 .count-add, .count-del { flex: none; font-variant-numeric: tabular-nums; font-size: 0.93em; }
 .count-add { color: var(--ok-text); }
 .count-del { color: var(--danger-text); }
-.step-thumb {
-  flex: none; width: 44px; height: 30px; padding: 0; overflow: hidden; border: 1px solid var(--border);
-  border-radius: 6px; background: var(--surface); cursor: zoom-in;
-}
-.step-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .step-card { overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); }
 .step-card ul { list-style: none; margin: 0; padding: 4px; }
 .step-row-head {
