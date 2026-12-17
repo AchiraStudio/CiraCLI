@@ -1,9 +1,10 @@
 // Turns a Code - OSS checkout into CiraCode. Two passes, because the Open VSX gallery
 // must not be set while the build downloads its built-in extensions.
-//   node ciracode/apply.mjs source <vscode checkout>     before the build
-//   node ciracode/apply.mjs package <VSCode-win32-x64>   after the build
-// Upstream's license files and notices are never touched.
-import { copyFileSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+//   node ciracode/apply.mjs source <vscode checkout>               before the build
+//   node ciracode/apply.mjs package <server folder> <checkout>     after the build
+// CiraCode is the web server build of Code - OSS: CiraCLI runs it and shows it in its
+// own window. Upstream's license files and notices are never changed.
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,7 +23,7 @@ function replace(root, target, source) {
 // CiraCode ships its own assistant, so the built-in GitHub Copilot extension is left
 // out of the build. Upstream's packaging already skips it everywhere else.
 function dropCopilot(root) {
-  const path = join(root, "build", "gulpfile.vscode.ts");
+  const path = join(root, "build", "gulpfile.reh.ts");
   const source = readFileSync(path, "utf8");
   const without = source.replace(/^[ \t]*compileCopilotExtensionBuildTask,\r?\n/m, "");
   if (without === source) throw new Error("Upstream changed how it builds the Copilot extension; update apply.mjs.");
@@ -55,6 +56,39 @@ export function allowOpenVsxExtensions(root) {
   );
 }
 
+// CiraCode's assistant replaces the built-in AI features, so they start switched off.
+// Doing it here also stops the first-launch screen that asks for a Copilot sign-in.
+export function disableBuiltInAi(root) {
+  patch(
+    root,
+    "src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts",
+    /(\[ChatAIDisabledSettingId\]: \{[^}]*?default: )false/,
+    "$1true",
+  );
+}
+
+// Changes that let the editor work framed inside CiraCLI's window.
+export function serveInsideCiraCli(root) {
+  const client = "src/vs/server/node/webClientServer.ts";
+  // Extension panels load from a Microsoft host by default. Serve them from this
+  // server instead, each on its own *.localhost name so panels stay isolated.
+  patch(
+    root,
+    client,
+    "embedderIdentifier: 'server-distro',",
+    "embedderIdentifier: 'server-distro',\n\t\t\twebviewContentExternalBaseUrlTemplate: `http://{{uuid}}.localhost:${new URL(`http://${remoteAuthority}`).port}${staticRoute}/out/vs/workbench/contrib/webview/browser/pre/`,",
+  );
+  patch(root, client, "frame-src 'self' https://*.vscode-cdn.net data:;", "frame-src 'self' http://*.localhost:* data:;");
+  // Those names do not have the sign-in cookie. The panel shell is public code from
+  // this build, so it alone is served without one.
+  patch(
+    root,
+    "src/vs/server/node/remoteExtensionHostAgentServer.ts",
+    "if (!httpRequestHasValidConnectionToken(this._connectionToken, req, parsedUrl.searchParams)) {",
+    "const isWebviewShell = /^\\/static\\/out\\/vs\\/workbench\\/contrib\\/webview\\/browser\\/pre\\/[\\w.-]+$/.test(pathname);\n\t\tif (!isWebviewShell && !httpRequestHasValidConnectionToken(this._connectionToken, req, parsedUrl.searchParams)) {",
+  );
+}
+
 function brandSource(root) {
   const product = join(root, "product.json");
   const merged = { ...json(product), ...json(join(here, "product.json")) };
@@ -62,42 +96,34 @@ function brandSource(root) {
   writeFileSync(product, `${JSON.stringify(merged, null, "\t")}\n`);
 
   const icons = join(here, "icons");
-  replace(root, "resources/win32/code.ico", join(icons, "code.ico"));
-  replace(root, "resources/win32/code_70x70.png", join(icons, "code_70x70.png"));
-  replace(root, "resources/win32/code_150x150.png", join(icons, "code_150x150.png"));
+  replace(root, "resources/server/favicon.ico", join(icons, "code.ico"));
   replace(root, "src/vs/workbench/browser/media/code-icon.svg", join(icons, "ciracode.svg"));
   for (const theme of ["light", "dark", "hcLight", "hcDark"]) {
     replace(root, `src/vs/workbench/browser/parts/editor/media/letterpress-${theme}.svg`, join(icons, `letterpress-${theme}.svg`));
   }
   dropCopilot(root);
   allowOpenVsxExtensions(root);
+  disableBuiltInAi(root);
+  serveInsideCiraCli(root);
   console.log(`Branded the source as CiraCode ${version}.`);
 }
 
-/** The packaged app keeps its resources in a folder that may be named after the commit. */
-export function findResources(root) {
-  const candidates = [root, ...readdirSync(root).map((name) => join(root, name)).filter((path) => statSync(path).isDirectory())];
-  const found = candidates.map((path) => join(path, "resources", "app")).find((path) => existsSync(join(path, "product.json")));
-  if (!found) throw new Error(`No resources/app/product.json under ${root}.`);
-  return found;
-}
-
-function brandPackage(root) {
-  const app = findResources(root);
-  const product = join(app, "product.json");
+function brandPackage(root, source) {
+  const product = join(root, "product.json");
   const merged = { ...json(product), ...json(join(here, "gallery.json")) };
   writeFileSync(product, `${JSON.stringify(merged, null, "\t")}\n`);
   copyFileSync(join(here, "NOTICE.md"), join(root, "CIRACODE-NOTICE.md"));
-  if (!existsSync(join(app, "LICENSE.txt"))) throw new Error("The packaged app lost upstream's LICENSE.txt.");
-  console.log(`Added the Open VSX gallery and notices to ${app}.`);
+  // The server build does not copy upstream's license files by itself.
+  for (const file of ["LICENSE.txt", "ThirdPartyNotices.txt"]) copyFileSync(join(source, file), join(root, file));
+  console.log(`Added the Open VSX gallery and notices to ${root}.`);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [pass, root] = process.argv.slice(2);
+  const [pass, root, source] = process.argv.slice(2);
   if (pass === "source" && root) brandSource(root);
-  else if (pass === "package" && root) brandPackage(root);
+  else if (pass === "package" && root && source) brandPackage(root, source);
   else {
-    console.error("Usage: node apply.mjs <source|package> <path>");
+    console.error("Usage: node apply.mjs source <checkout> | package <server folder> <checkout>");
     process.exit(1);
   }
 }

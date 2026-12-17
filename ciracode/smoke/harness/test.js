@@ -7,10 +7,8 @@ const vscode = require("vscode");
 const withTimeout = (promise, ms) =>
   Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms))]);
 
-exports.run = async function run() {
+async function check(report) {
   const wanted = JSON.parse(fs.readFileSync(process.env.SMOKE_EXTENSIONS, "utf8"));
-  const report = { app: vscode.env.appName, version: vscode.version, extensions: [], checks: {} };
-
   for (const { id, kind } of wanted) {
     const extension = vscode.extensions.getExtension(id);
     if (!extension) {
@@ -35,12 +33,31 @@ exports.run = async function run() {
   const edits = await vscode.commands.executeCommand("vscode.executeFormatDocumentProvider", document.uri, { tabSize: 2, insertSpaces: true });
   report.checks.format = Array.isArray(edits) && edits.length > 0;
 
-  const assistant = vscode.extensions.getExtension("ciracli.assistant");
+  // Many extensions are mostly a panel, so a panel's script has to run and answer.
+  const panel = vscode.window.createWebviewPanel("ciracodeSmoke", "Smoke", vscode.ViewColumn.Beside, { enableScripts: true });
+  const answered = new Promise((resolve) => panel.webview.onDidReceiveMessage(resolve));
+  panel.webview.html = '<!doctype html><script>acquireVsCodeApi().postMessage("ok")</script>';
+  report.checks.panel = await withTimeout(answered, 60_000).then((message) => message === "ok", () => false);
+  panel.dispose();
+
+  const assistant = vscode.extensions.getExtension("ciracli.ciracli-assistant");
   if (assistant) {
     await withTimeout(assistant.activate(), 30_000);
     const commands = await vscode.commands.getCommands(true);
     report.checks.assistant = assistant.isActive && commands.includes("ciracli.openChat");
   }
+}
 
-  fs.writeFileSync(process.env.SMOKE_REPORT, JSON.stringify(report, null, 2));
+exports.activate = async function activate() {
+  const target = process.env.SMOKE_REPORT;
+  if (!target || fs.existsSync(target)) return;
+  const report = { app: vscode.env.appName, version: vscode.version, extensions: [], checks: {} };
+  try {
+    await check(report);
+  } catch (error) {
+    report.error = String(error.stack || error).slice(0, 600);
+  }
+  // Renamed into place, so the test never reads half a report.
+  fs.writeFileSync(`${target}.part`, JSON.stringify(report, null, 2));
+  fs.renameSync(`${target}.part`, target);
 };

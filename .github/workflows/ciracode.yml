@@ -95,19 +95,19 @@ jobs:
           BUILD_SOURCEVERSION: ${{ steps.pin.outputs.commit }}
           VSCODE_ARCH: x64
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: pnpm run gulp vscode-win32-x64-min
+        run: pnpm run gulp vscode-reh-web-win32-x64-min
 
       - name: Add the gallery and notices
-        run: node ciracode/apply.mjs package VSCode-win32-x64
+        run: node ciracode/apply.mjs package vscode-reh-web-win32-x64 vscode
 
       - name: Package
         shell: bash
         run: |
-          7z a -tzip -mx=7 "CiraCode-win32-x64-${{ steps.pin.outputs.version }}.zip" ./VSCode-win32-x64/* > /dev/null
+          7z a -tzip -mx=7 "CiraCode-win32-x64-${{ steps.pin.outputs.version }}.zip" ./vscode-reh-web-win32-x64/* > /dev/null
           ls -l CiraCode-win32-x64-*.zip
 
       - name: Smoke test
-        run: node ciracode/smoke.mjs VSCode-win32-x64 ciracode-smoke.json
+        run: node ciracode/smoke.mjs vscode-reh-web-win32-x64 ciracode-smoke.json
 
       - name: Write and sign the manifest
         shell: bash

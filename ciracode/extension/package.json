@@ -7,7 +7,10 @@
   "license": "MIT",
   "engines": { "vscode": "^1.110.0" },
   "main": "./extension.js",
-  "extensionKind": ["ui"],
+  "extensionKind": ["workspace"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": true }
+  },
   "activationEvents": ["onStartupFinished"],
   "contributes": {
     "viewsContainers": {
