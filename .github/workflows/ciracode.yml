@@ -1,0 +1,144 @@
+name: ciracode
+
+# Builds CiraCode from the Code - OSS commit in ciracode/upstream.json, smoke tests it,
+# and on main (or when asked) publishes it. CiraCode releases are never marked "latest",
+# so CiraCLI's own updater is not affected.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the release after it passes
+        type: boolean
+        default: false
+  push:
+    branches: [main, "release/**"]
+    paths: ["ciracode/**", ".github/workflows/ciracode.yml"]
+  pull_request:
+    paths: ["ciracode/**", ".github/workflows/ciracode.yml"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ciracode-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 300
+    env:
+      # Keeps the build from downloading browsers it never runs.
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      NODE_OPTIONS: --max-old-space-size=8192
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the upstream pin
+        id: pin
+        shell: bash
+        run: |
+          for key in repository commit node pnpm; do
+            echo "$key=$(node -p "require('./ciracode/upstream.json').$key")" >> "$GITHUB_OUTPUT"
+          done
+          echo "version=$(node -p "const u=require('./ciracode/upstream.json'); u.tag+'-cira.'+u.revision")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.pin.outputs.repository }}
+          ref: ${{ steps.pin.outputs.commit }}
+          path: vscode
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.pin.outputs.node }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: npm install --global pnpm@${{ steps.pin.outputs.pnpm }}
+
+      - name: Apply CiraCode branding
+        run: node ciracode/apply.mjs source vscode
+
+      - name: Locate the package store
+        id: store
+        shell: bash
+        working-directory: vscode
+        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: ciracode-pnpm-${{ runner.os }}-${{ hashFiles('vscode/pnpm-lock.yaml') }}
+          restore-keys: ciracode-pnpm-${{ runner.os }}-
+
+      - name: Install dependencies
+        working-directory: vscode
+        env:
+          BUILD_SOURCEVERSION: ${{ steps.pin.outputs.commit }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        working-directory: vscode
+        env:
+          BUILD_SOURCEVERSION: ${{ steps.pin.outputs.commit }}
+          VSCODE_ARCH: x64
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm run gulp vscode-win32-x64-min
+
+      - name: Add the gallery and notices
+        run: node ciracode/apply.mjs package VSCode-win32-x64
+
+      - name: Package
+        shell: bash
+        run: |
+          7z a -tzip -mx=7 "CiraCode-win32-x64-${{ steps.pin.outputs.version }}.zip" ./VSCode-win32-x64/* > /dev/null
+          ls -l CiraCode-win32-x64-*.zip
+
+      - name: Smoke test
+        run: node ciracode/smoke.mjs VSCode-win32-x64 ciracode-smoke.json
+
+      - name: Write and sign the manifest
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          version="${{ steps.pin.outputs.version }}"
+          zip="CiraCode-win32-x64-$version.zip"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/ciracode-v$version/$zip"
+          node ciracode/manifest.mjs "$zip" "$url" ciracode-win32-x64.json
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            npx --yes @tauri-apps/cli@2 signer sign ciracode-win32-x64.json > /dev/null
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ciracode-${{ steps.pin.outputs.version }}
+          path: |
+            CiraCode-win32-x64-*.zip
+            ciracode-win32-x64.json*
+            ciracode-smoke.json
+          compression-level: 0
+          retention-days: 14
+
+      - name: Publish
+        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.publish }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${{ steps.pin.outputs.version }}"
+          test -s ciracode-win32-x64.json.sig || { echo "Refusing to publish an unsigned manifest."; exit 1; }
+          if gh release view "ciracode-v$version" > /dev/null 2>&1; then
+            echo "ciracode-v$version is already published. Raise 'revision' in upstream.json to publish again."
+            exit 0
+          fi
+          gh release create "ciracode-v$version" "CiraCode-win32-x64-$version.zip" ciracode-smoke.json \
+            --target "$GITHUB_SHA" --latest=false --title "CiraCode $version" \
+            --notes "Code - OSS $(node -p "require('./ciracode/upstream.json').tag") with CiraCode branding and the Open VSX gallery. See ciracode/NOTICE.md."
+          # A fixed address that always describes the newest CiraCode.
+          gh release view ciracode-channel > /dev/null 2>&1 || gh release create ciracode-channel \
+            --target "$GITHUB_SHA" --latest=false --title "CiraCode update channel" --notes "Read by CiraCLI. Do not delete."
+          gh release upload ciracode-channel ciracode-win32-x64.json ciracode-win32-x64.json.sig --clobber

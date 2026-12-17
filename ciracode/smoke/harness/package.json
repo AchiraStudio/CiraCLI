@@ -1,0 +1,8 @@
+{
+  "name": "ciracode-smoke",
+  "publisher": "ciracli",
+  "version": "0.0.1",
+  "engines": { "vscode": "^1.90.0" },
+  "main": "./noop.js",
+  "activationEvents": []
+}

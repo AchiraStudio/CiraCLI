@@ -1,0 +1,15 @@
+[
+  { "id": "esbenp.prettier-vscode", "kind": "formatter" },
+  { "id": "dbaeumer.vscode-eslint", "kind": "linter" },
+  { "id": "dracula-theme.theme-dracula", "kind": "theme" },
+  { "id": "PKief.material-icon-theme", "kind": "icons" },
+  { "id": "eamodio.gitlens", "kind": "git" },
+  { "id": "ms-python.python", "kind": "language" },
+  { "id": "golang.Go", "kind": "language" },
+  { "id": "rust-lang.rust-analyzer", "kind": "language server" },
+  { "id": "redhat.vscode-yaml", "kind": "language" },
+  { "id": "llvm-vs-code-extensions.vscode-clangd", "kind": "language server" },
+  { "id": "vadimcn.vscode-lldb", "kind": "debugger" },
+  { "id": "hbenl.vscode-test-explorer", "kind": "testing" },
+  { "id": "Continue.continue", "kind": "AI assistant" }
+]

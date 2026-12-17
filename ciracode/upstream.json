@@ -1,0 +1,8 @@
+{
+  "repository": "microsoft/vscode",
+  "tag": "1.151.0",
+  "commit": "b0a88f1ae0e77a6c2f8c67a67ff4f514ab307a97",
+  "node": "24.22.3",
+  "pnpm": "12.26.0",
+  "revision": 1
+}
