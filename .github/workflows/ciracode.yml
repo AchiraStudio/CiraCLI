@@ -43,6 +43,9 @@ jobs:
             echo "$key=$(node -p "require('./ciracode/upstream.json').$key")" >> "$GITHUB_OUTPUT"
           done
           echo "version=$(node -p "const u=require('./ciracode/upstream.json'); u.tag+'-cira.'+u.revision")" >> "$GITHUB_OUTPUT"
+          # The editor's files are served under this id and kept by the browser for a
+          # year, so a rebuild of the same upstream commit needs one of its own.
+          echo "build=$(node -p "const u=require('./ciracode/upstream.json'); require('crypto').createHash('sha1').update(u.commit+'-cira.'+u.revision).digest('hex')")" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
         with:
@@ -75,7 +78,7 @@ jobs:
       - name: Install dependencies
         working-directory: vscode
         env:
-          BUILD_SOURCEVERSION: ${{ steps.pin.outputs.commit }}
+          BUILD_SOURCEVERSION: ${{ steps.pin.outputs.build }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm install --frozen-lockfile
 
@@ -92,7 +95,7 @@ jobs:
       - name: Build
         working-directory: vscode
         env:
-          BUILD_SOURCEVERSION: ${{ steps.pin.outputs.commit }}
+          BUILD_SOURCEVERSION: ${{ steps.pin.outputs.build }}
           VSCODE_ARCH: x64
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm run gulp vscode-reh-web-win32-x64-min

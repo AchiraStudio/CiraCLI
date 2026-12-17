@@ -69,6 +69,19 @@ export function disableBuiltInAi(root) {
 
 // Changes that let the editor work framed inside CiraCLI's window.
 export function serveInsideCiraCli(root) {
+  // As tall as CiraCLI's own title bar, which shares that row with the editor's.
+  patch(root, "src/vs/platform/window/common/window.ts", "DEFAULT_CUSTOM_TITLEBAR_HEIGHT = 35;", "DEFAULT_CUSTOM_TITLEBAR_HEIGHT = 46;");
+  // The welcome page names Microsoft's product in a title product.json does not reach.
+  const welcome = "src/vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent.ts";
+  patch(root, welcome, "Get Started with VS Code for the Web", "Get Started with CiraCode");
+  patch(root, welcome, "'Setup VS Code Web'", "'Setup CiraCode'");
+  // The "remote" computer is this one, so the Extensions list should not name the server.
+  patch(
+    root,
+    "src/vs/workbench/services/extensionManagement/common/extensionManagementServerService.ts",
+    "get label() { return labelService.getHostLabel(Schemas.vscodeRemote, remoteAgentConnection.remoteAuthority) || localize('remote', \"Remote\"); },",
+    "label: localize('remote', \"This PC\"),",
+  );
   const client = "src/vs/server/node/webClientServer.ts";
   // Extension panels load from a Microsoft host by default. Serve them from this
   // server instead, each on its own *.localhost name so panels stay isolated.
