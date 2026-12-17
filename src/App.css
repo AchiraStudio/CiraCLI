@@ -3204,3 +3204,20 @@ html[data-remote] .shell { height: 100dvh; }
 .context-chip svg { flex: none; }
 .context-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .context-chip.off { border-color: var(--border); background: transparent; color: var(--muted); text-decoration: line-through; }
+
+/* ---------- Settings ---------- */
+.settings-page > * { width: 100%; max-width: 860px; margin-inline: auto; flex-shrink: 0; }
+.settings-group { display: flex; flex-direction: column; gap: 16px; }
+.settings-group[hidden] { display: none; }
+.settings-page .hub-header { align-items: center; }
+.settings-page .mm-seg button { padding-inline: 16px; }
+.setting-list { display: flex; flex-direction: column; }
+.setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--border); font-size: 12.5px; }
+.setting > :first-child { flex: 1; min-width: 200px; }
+.setting strong { font-weight: 600; }
+.setting small { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
+.setting .switch-btn { flex: none; }
+.setting input[type="number"] { width: 84px; flex: none; padding: 6px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--raised); color: var(--text); font: inherit; }
+.setting-control { display: flex; align-items: center; gap: 10px; }
+.settings-page textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+.settings-page .endpoint-form input { width: 100%; box-sizing: border-box; }

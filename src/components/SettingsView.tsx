@@ -19,38 +19,17 @@ import {
 import { errorMessage } from "../api";
 import { providerLabel } from "../labels";
 import { usePick } from "../store";
-import { ActivityEvent, AppSettings, CliUpdate, CustomCli, ProviderInfo, tools } from "../tools-api";
+import AppUpdate from "./AppUpdate";
+import { NumberSetting, SwitchSetting, type SettingsProps, useSettings } from "./SettingRow";
+import { ActivityEvent, CliUpdate, CustomCli, ProviderInfo, tools } from "../tools-api";
 
 const STATE_MARK = { supported: "yes", unsupported: "no", unknown: "not verified" } as const;
 
 const EMPTY_CLI: CustomCli = { id: "", name: "", command: "", args: [], models: [] };
 
-function Limits() {
-  const { showError, activeRuns } = usePick("showError", "activeRuns");
-  const [settings, setSettings] = useState<AppSettings | null>(null);
-  const [rules, setRules] = useState("");
-
-  useEffect(() => {
-    tools.settingsGet().then(
-      (s) => {
-        setSettings(s);
-        setRules(s.deniedRules.join("\n"));
-      },
-      (e) => showError(errorMessage(e)),
-    );
-  }, [showError]);
-
-  if (!settings) return null;
-
-  async function apply(patch: Partial<AppSettings>) {
-    const next = { ...settings!, ...patch };
-    setSettings(next);
-    try {
-      await tools.settingsSet(next);
-    } catch (e) {
-      showError(errorMessage(e));
-    }
-  }
+function Limits({ settings, apply }: SettingsProps) {
+  const { activeRuns } = usePick("activeRuns");
+  const [rules, setRules] = useState(() => settings.deniedRules.join("\n"));
 
   const running = Object.keys(activeRuns).length;
 
@@ -69,35 +48,27 @@ function Limits() {
             Stop all ({running})
           </button>
         </div>
-        <div className="form-grid">
-          <label className="field">
-            <span>Agents at once (0 = no limit)</span>
-            <input
-              type="number"
-              min={0}
-              max={20}
-              value={settings.maxParallelRuns}
-              onChange={(e) => void apply({ maxParallelRuns: Math.max(0, Number(e.target.value) || 0) })}
-            />
-          </label>
-          <label className="field">
-            <span>Stop a run after (minutes, 0 = never)</span>
-            <input
-              type="number"
-              min={0}
-              value={settings.runTimeoutMinutes}
-              onChange={(e) => void apply({ runTimeoutMinutes: Math.max(0, Number(e.target.value) || 0) })}
-            />
-          </label>
-        </div>
-        <label className="check-row">
-          <input
-            type="checkbox"
-            checked={settings.checkpointBeforeRun}
-            onChange={(e) => void apply({ checkpointBeforeRun: e.target.checked })}
+        <div className="setting-list">
+          <NumberSetting
+            label="Agents at once"
+            hint="0 means no limit."
+            max={20}
+            value={settings.maxParallelRuns}
+            onChange={(maxParallelRuns) => apply({ maxParallelRuns })}
           />
-          <span>Save a git checkpoint before every run that may change files.</span>
-        </label>
+          <NumberSetting
+            label="Stop a run after"
+            hint="In minutes. 0 means never."
+            value={settings.runTimeoutMinutes}
+            onChange={(runTimeoutMinutes) => apply({ runTimeoutMinutes })}
+          />
+          <SwitchSetting
+            label="Git checkpoint before a run"
+            hint="Saved before every run that may change files."
+            checked={settings.checkpointBeforeRun}
+            onChange={(checkpointBeforeRun) => apply({ checkpointBeforeRun })}
+          />
+        </div>
       </section>
 
       <section className="surface-card">
@@ -116,9 +87,10 @@ function Limits() {
           <span className="sr-only">Refused rules</span>
           <textarea
             rows={4}
+            placeholder="Bash(rm:*)"
             value={rules}
             onChange={(e) => setRules(e.target.value)}
-            onBlur={() => void apply({ deniedRules: rules.split("\n").map((r) => r.trim()).filter(Boolean) })}
+            onBlur={() => apply({ deniedRules: rules.split("\n").map((r) => r.trim()).filter(Boolean) })}
           />
         </label>
       </section>
@@ -132,32 +104,18 @@ const CLI_STATE = {
   unknown: "Updates itself",
 } as const;
 
-function CliUpdates() {
+function CliUpdates({ settings, apply }: SettingsProps) {
   const { showError, activeRuns } = usePick("showError", "activeRuns");
-  const [settings, setSettings] = useState<AppSettings | null>(null);
   const [list, setList] = useState<CliUpdate[]>([]);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    tools.settingsGet().then(setSettings, (e) => showError(errorMessage(e)));
     tools.cliUpdates().then(setList, (e) => showError(errorMessage(e)));
     const stop = listen<CliUpdate[]>("cli-updates:updated", ({ payload }) => setList(payload));
     return () => void stop.then((off) => off());
   }, [showError]);
 
-  if (!settings) return null;
-
   const running = Object.keys(activeRuns).length;
-
-  async function apply(patch: Partial<AppSettings>) {
-    const next = { ...settings!, ...patch };
-    setSettings(next);
-    try {
-      await tools.settingsSet(next);
-    } catch (e) {
-      showError(errorMessage(e));
-    }
-  }
 
   async function run(action: () => Promise<CliUpdate[]>) {
     setBusy(true);
@@ -178,7 +136,7 @@ function CliUpdates() {
             <RefreshCw size={14} aria-hidden="true" /> Agent CLI updates
           </h2>
           <p className="card-sub">
-            CiraCLI checks the installed agents for new versions. Updates wait until no agent is running.
+            New versions of the agents installed on this PC.
           </p>
         </div>
         <button type="button" className="btn-ghost" disabled={busy} onClick={() => void run(tools.checkCliUpdates)}>
@@ -186,55 +144,53 @@ function CliUpdates() {
           Check now
         </button>
       </div>
-      <div className="form-grid">
-        <label className="field">
-          <span>Check every (minutes, 0 = never)</span>
-          <input
-            type="number"
-            min={0}
-            value={settings.cliCheckMinutes}
-            onChange={(e) => void apply({ cliCheckMinutes: Math.max(0, Number(e.target.value) || 0) })}
-          />
-        </label>
-      </div>
-      <label className="check-row">
-        <input
-          type="checkbox"
-          checked={settings.cliAutoUpdate}
-          onChange={(e) => void apply({ cliAutoUpdate: e.target.checked })}
+      <div className="setting-list">
+        <NumberSetting
+          label="Check every"
+          hint="In minutes. 0 means never."
+          value={settings.cliCheckMinutes}
+          onChange={(cliCheckMinutes) => apply({ cliCheckMinutes })}
         />
-        <span>Install updates by themselves when no agent is running.</span>
-      </label>
+        <SwitchSetting
+          label="Install updates by themselves"
+          hint="Only while no agent is running."
+          checked={settings.cliAutoUpdate}
+          onChange={(cliAutoUpdate) => apply({ cliAutoUpdate })}
+        />
+      </div>
       {list.length === 0 ? (
-        <p className="card-sub">No installed agent CLI found yet. Check again after installing one.</p>
+        <p className="card-sub">No versions to show yet. Press Check now.</p>
       ) : (
-        list.map((c) => (
-          <div key={c.id} className="check-row" style={{ justifyContent: "space-between", gap: 12 }}>
-            <div>
-              <strong>{c.name}</strong>{" "}
-              <span className="card-sub">
-                {c.installed || "version unknown"}
-                {c.state === "outdated" ? ` → ${c.latest}` : ""}
-              </span>
-              {c.message && <p className="card-sub">{c.message}</p>}
+        <div className="setting-list">
+          {list.map((c) => (
+            <div key={c.id} className="setting">
+              <div>
+                <strong>{c.name}</strong>{" "}
+                <span className="card-sub">
+                  {c.installed || "version unknown"}
+                  {c.state === "outdated" ? ` → ${c.latest}` : ""}
+                </span>
+                {c.message && <small>{c.message}</small>}
+              </div>
+              <div className="setting-control">
+                <span className="card-sub">{CLI_STATE[c.state]}</span>
+                {c.state !== "current" &&
+                  (c.updatable ? (
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      disabled={busy || running > 0}
+                      onClick={() => void run(() => tools.updateCli(c.id))}
+                    >
+                      Update
+                    </button>
+                  ) : (
+                    <span className="card-sub">Update it yourself</span>
+                  ))}
+              </div>
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span className="card-sub">{CLI_STATE[c.state]}</span>
-              {c.updatable ? (
-                <button
-                  type="button"
-                  className="btn-ghost"
-                  disabled={busy || running > 0}
-                  onClick={() => void run(() => tools.updateCli(c.id))}
-                >
-                  Update
-                </button>
-              ) : (
-                <span className="card-sub">Update it yourself</span>
-              )}
-            </div>
-          </div>
-        ))
+          ))}
+        </div>
       )}
       {running > 0 && <p className="card-sub">Updates wait until the {running === 1 ? "agent" : "agents"} finish.</p>}
     </section>
@@ -477,23 +433,53 @@ function Activity() {
   );
 }
 
+const SECTIONS = [
+  { id: "updates", label: "Updates" },
+  { id: "agents", label: "Agents" },
+  { id: "data", label: "Data" },
+] as const;
+
 export default function SettingsView() {
+  const { settings, apply } = useSettings();
+  const [section, setSection] = useState<(typeof SECTIONS)[number]["id"]>("updates");
+
   return (
-    <div className="hub-page">
+    <div className="hub-page settings-page">
       <div className="hub-header">
         <div>
           <h1>
             <Settings size={20} aria-hidden="true" /> Settings
           </h1>
-          <p>How agents run, what they may not do, and your data.</p>
+          <p>Updates, how agents run, and your data.</p>
+        </div>
+        <div className="mm-seg" role="group" aria-label="Settings section">
+          {SECTIONS.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              className={section === s.id ? "on" : ""}
+              aria-pressed={section === s.id}
+              onClick={() => setSection(s.id)}
+            >
+              {s.label}
+            </button>
+          ))}
         </div>
       </div>
-      <Limits />
-      <CiraCodeSettings />
-      <CliUpdates />
-      <Providers />
-      <Data />
-      <Activity />
+      {/* All stay mounted, so switching back does not ask every CLI for its version again. */}
+      <div className="settings-group" hidden={section !== "updates"}>
+        <AppUpdate />
+        {settings && <CiraCodeSettings settings={settings} apply={apply} />}
+        {settings && <CliUpdates settings={settings} apply={apply} />}
+      </div>
+      <div className="settings-group" hidden={section !== "agents"}>
+        {settings && <Limits settings={settings} apply={apply} />}
+        <Providers />
+      </div>
+      <div className="settings-group" hidden={section !== "data"}>
+        <Data />
+        <Activity />
+      </div>
     </div>
   );
 }

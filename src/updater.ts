@@ -1,5 +1,5 @@
 /**
- * Silent updates: check on launch and every few hours, download in the
+ * Silent updates: check on launch and every hour, download in the
  * background, then ask once before restarting into the new version.
  */
 import { create } from "zustand";
@@ -8,7 +8,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 
 const AUTO_KEY = "ciracli.autoUpdate";
-const EVERY = 4 * 60 * 60 * 1000;
+const EVERY = 60 * 60 * 1000;
 
 type Status = "idle" | "checking" | "current" | "available" | "downloading" | "ready" | "installing" | "error";
 

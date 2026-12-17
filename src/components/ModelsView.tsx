@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { Cpu, KeyRound, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { api, ApiEndpoint, errorMessage } from "../api";
 import { DEFAULT_COMPACT_AT, usePick } from "../store";
-import { useUpdater } from "../updater";
 import { modelFor } from "../models";
 import ModelPicker from "./ModelPicker";
 import CustomSelect from "./CustomSelect";
@@ -41,38 +40,6 @@ function parseHeaders(text: string) {
     if (at > 0) headers[line.slice(0, at).trim()] = line.slice(at + 1).trim();
   }
   return headers;
-}
-
-function Updates() {
-  const { status, version, nextVersion, error, auto, setAuto, check, setOpen } = useUpdater();
-  return (
-    <section className="surface-card">
-      <div className="card-head">
-        <div>
-          <h2>Updates</h2>
-          <p className="card-sub">CiraCLI {version || "development build"}</p>
-        </div>
-        <button type="button" className="btn-ghost" onClick={() => check(true)} disabled={status === "checking"}>
-          <RefreshCw size={13} aria-hidden="true" className={status === "checking" ? "spin" : ""} />
-          <span>Check now</span>
-        </button>
-      </div>
-      <label className="check-row">
-        <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
-        <span>Download updates in the background and ask before restarting</span>
-      </label>
-      {status === "current" && <p className="muted-note">You are up to date.</p>}
-      {status === "ready" && (
-        <p className="muted-note">
-          {nextVersion} is downloaded.{" "}
-          <button type="button" className="inline-link" onClick={() => setOpen(true)}>
-            Install it
-          </button>
-        </p>
-      )}
-      {status === "error" && <p className="task-bar-error">{error}</p>}
-    </section>
-  );
 }
 
 export default function ModelsView() {
@@ -454,8 +421,6 @@ export default function ModelsView() {
             ))}
         </div>
       </section>
-
-      <Updates />
     </div>
   );
 }
