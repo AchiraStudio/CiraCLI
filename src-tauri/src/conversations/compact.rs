@@ -246,6 +246,8 @@ mod tests {
             model: String::new(),
             input_tokens: 0,
             output_tokens: 0,
+            cached_tokens: 0,
+            usage_estimated: false,
             cost_usd: 0.0,
             created_at: String::new(),
             attachments: Vec::new(),

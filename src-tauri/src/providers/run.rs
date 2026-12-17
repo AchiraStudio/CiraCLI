@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use super::timeline::{self, Part, Step, Timeline};
+use super::usage::{Meter, Source, Tokens, Usage};
 
 fn lists_servers(config: &Path) -> bool {
     std::fs::read_to_string(config)
@@ -311,6 +312,10 @@ pub struct StreamState {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cost_usd: f64,
+    /// Usage of each model request, for showing it while the turn runs.
+    meter: Meter,
+    /// The closing figure, once the CLI has given it.
+    final_usage: Option<Tokens>,
     /// What the last model request held plus its reply: the real context size.
     /// `input_tokens` is summed over every step of a turn, so it is not this.
     pub context_tokens: i64,
@@ -406,6 +411,18 @@ impl StreamState {
         }
     }
 
+    /// What the provider has reported so far, or `None` if it has not said.
+    pub fn usage(&self) -> Option<Usage> {
+        match self.final_usage {
+            Some(tokens) => Some(Usage {
+                tokens,
+                cost_usd: (self.cost_usd > 0.0).then_some(self.cost_usd),
+                source: Source::Final,
+            }),
+            None => self.meter.total().map(|tokens| Usage { tokens, cost_usd: None, source: Source::Reported }),
+        }
+    }
+
     pub fn final_text(&self) -> String {
         if let Some(ref r) = self.result_text
             && !r.trim().is_empty()
@@ -432,11 +449,22 @@ impl StreamState {
                 self.model = val["model"].as_str().unwrap_or_default().to_string();
             }
             "stream_event" => {
-                if val.pointer("/event/type").and_then(Value::as_str) == Some("message_delta")
-                    && let Some(usage) = val.pointer("/event/usage")
-                    && usage.get("input_tokens").is_some()
-                {
-                    self.set_context(usage, &mut events);
+                match val.pointer("/event/type").and_then(Value::as_str) {
+                    Some("message_start") => {
+                        if let Some(message) = val.pointer("/event/message") {
+                            let id = message["id"].as_str().unwrap_or_default();
+                            self.meter.record(id, Tokens::parse(&message["usage"]));
+                        }
+                    }
+                    Some("message_delta") => {
+                        if let Some(usage) = val.pointer("/event/usage") {
+                            self.meter.record_current(Tokens::parse(usage));
+                            if usage.get("input_tokens").is_some() {
+                                self.set_context(usage, &mut events);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
                 // Two text blocks with nothing between them still read as two.
                 if val.pointer("/event/content_block/type").and_then(Value::as_str) == Some("text")
@@ -462,6 +490,10 @@ impl StreamState {
                 // A later `message_delta` has the final output count.
                 if let Some(usage) = val.pointer("/message/usage") {
                     self.set_context(usage, &mut events);
+                    match val.pointer("/message/id").and_then(Value::as_str) {
+                        Some(id) => self.meter.record(id, Tokens::parse(usage)),
+                        None => self.meter.record_current(Tokens::parse(usage)),
+                    }
                 }
                 if let Some(blocks) = val.pointer("/message/content").and_then(Value::as_array) {
                     for block in blocks {
@@ -527,10 +559,10 @@ impl StreamState {
                     self.result_text = Some(res.to_string());
                 }
                 if let Some(usage) = val.get("usage") {
-                    self.input_tokens = usage.get("input_tokens").and_then(Value::as_i64).unwrap_or(0)
-                        + usage.get("cache_read_input_tokens").and_then(Value::as_i64).unwrap_or(0)
-                        + usage.get("cache_creation_input_tokens").and_then(Value::as_i64).unwrap_or(0);
-                    self.output_tokens = usage.get("output_tokens").and_then(Value::as_i64).unwrap_or(0);
+                    let tokens = Tokens::parse(usage);
+                    self.input_tokens = tokens.input;
+                    self.output_tokens = tokens.output;
+                    self.final_usage = (!tokens.is_empty()).then_some(tokens);
                 }
                 if let Some(models) = val.get("modelUsage").and_then(Value::as_object) {
                     // Helper calls use smaller models, so prefer the chat's own.
@@ -615,6 +647,8 @@ impl StreamState {
                 // Per request; the closing `result` sums every turn of the session.
                 if let Some(usage) = body.get("usage") {
                     self.set_context(usage, &mut events);
+                    let index = body.get("step_index").and_then(Value::as_i64).unwrap_or_default();
+                    self.meter.record(&index.to_string(), Tokens::parse(usage));
                 }
                 let step_type = body.get("step_type").and_then(Value::as_str).unwrap_or_default();
                 if step_type == "agent_response" {
@@ -647,9 +681,12 @@ impl StreamState {
                 {
                     self.is_error = true;
                 }
-                if let Some(usage) = body.get("usage") {
-                    self.input_tokens = usage.get("input_tokens").and_then(Value::as_i64).unwrap_or(0);
-                    self.output_tokens = usage.get("output_tokens").and_then(Value::as_i64).unwrap_or(0);
+                // `result` counts the whole session, so this turn's own requests win.
+                let tokens = self.meter.total().or_else(|| body.get("usage").map(Tokens::parse));
+                if let Some(tokens) = tokens.filter(|t| !t.is_empty()) {
+                    self.input_tokens = tokens.input;
+                    self.output_tokens = tokens.output;
+                    self.final_usage = Some(tokens);
                 }
                 self.finished = true;
             }
@@ -662,6 +699,30 @@ impl StreamState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_is_reported_while_a_turn_runs_and_replaced_by_the_closing_figure() {
+        let mut s = StreamState::default();
+        assert!(s.usage().is_none());
+        for (id, output) in [("m1", 40), ("m2", 9)] {
+            s.feed_line("claude_code", &format!(r#"{{"type":"stream_event","event":{{"type":"message_start","message":{{"id":"{id}","usage":{{"input_tokens":2,"cache_read_input_tokens":100,"output_tokens":1}}}}}}}}"#));
+            s.feed_line("claude_code", &format!(r#"{{"type":"stream_event","event":{{"type":"message_delta","usage":{{"output_tokens":{output}}}}}}}"#));
+            // The same request again, as the finished message.
+            s.feed_line("claude_code", &format!(r#"{{"type":"assistant","message":{{"id":"{id}","usage":{{"input_tokens":2,"cache_read_input_tokens":100,"output_tokens":1}},"content":[]}}}}"#));
+        }
+        let live = s.usage().unwrap();
+        assert_eq!((live.source, live.tokens.input, live.tokens.cached, live.tokens.output), (Source::Reported, 204, 200, 49));
+        assert_eq!(live.cost_usd, None);
+        s.feed_line("claude_code", r#"{"type":"result","usage":{"input_tokens":4,"cache_read_input_tokens":200,"output_tokens":55},"total_cost_usd":0.02}"#);
+        let done = s.usage().unwrap();
+        assert_eq!((done.source, done.tokens.input, done.tokens.output, done.cost_usd), (Source::Final, 204, 55, Some(0.02)));
+
+        // `agy` closes with the whole session's count; this turn's requests win.
+        let mut a = StreamState::default();
+        a.feed_line("agy", r#"{"event":"step_update","step_update":{"step_index":1,"usage":{"input_tokens":30,"output_tokens":3}}}"#);
+        a.feed_line("agy", r#"{"event":"result","result":{"usage":{"input_tokens":9000,"output_tokens":800}}}"#);
+        assert_eq!((a.input_tokens, a.output_tokens), (30, 3));
+    }
 
     #[test]
     fn splits_claude_model_and_effort() {

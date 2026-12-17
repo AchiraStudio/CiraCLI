@@ -27,7 +27,7 @@ import {
   ChatMessage,
   Conversation,
   errorMessage,
-  Part,
+  Part, Usage,
   TaskDiff,
 } from "../api";
 import { usePick } from "../store";
@@ -38,6 +38,7 @@ import Composer from "./Composer";
 import QueuedMessages from "./QueuedMessages";
 import Markdown from "./Markdown";
 import Timeline, { unplacedFiles } from "./Timeline";
+import { usageText } from "../usage";
 import ContextModal from "./ContextModal";
 
 const PROJECT_STARTERS = [
@@ -195,7 +196,15 @@ const Message = memo(function Message({
         <span>
           {providerLabel(message.provider)}
           {message.model ? ` · ${message.model}` : ""} · {ago(message.createdAt)}
-          {tokens > 0 ? ` · ${tokens.toLocaleString()} tokens` : ""}
+          {tokens > 0 ? (
+            <span
+              title={`${message.inputTokens.toLocaleString()} in${
+                message.cachedTokens ? ` (${message.cachedTokens.toLocaleString()} cached)` : ""
+              }, ${message.outputTokens.toLocaleString()} out`}
+            >
+              {` · ${message.usageEstimated ? "about " : ""}${tokens.toLocaleString()} tokens`}
+            </span>
+          ) : null}
         </span>
       </div>
     </motion.article>
@@ -327,7 +336,9 @@ function Working({
   attachments,
   provider,
   startedAt,
+  usage,
 }: {
+  usage?: Usage;
   parts: Part[];
   activity: string | null;
   attachments: Attachment[];
@@ -361,6 +372,7 @@ function Working({
           {providerLabel(provider)} · {status}
         </span>
         <span aria-hidden="true">{elapsed(Math.max(0, Math.round((now - startedAt) / 1000)))}</span>
+        {usage && <span className="working-usage">{usageText(usage)}</span>}
       </div>
     </motion.article>
   );
@@ -583,6 +595,7 @@ export default function ChatStage() {
                 attachments={liveRun.streamingAttachments}
                 provider={liveRun.provider}
                 startedAt={liveRun.startedAt}
+                usage={liveRun.usage}
               />
             )}
           </div>

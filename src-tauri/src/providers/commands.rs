@@ -4,6 +4,7 @@ use super::context;
 use super::custom;
 use super::slots::{self, Slots};
 use super::timeline::{Part, Step};
+use super::usage::{Source, Tokens, Usage};
 use crate::app::redact::redact;
 use crate::settings;
 use super::run::{self, RunInput, StreamEvent, StreamState};
@@ -270,6 +271,9 @@ struct Measured {
     session_id: String,
     context_tokens: i64,
     context_window: i64,
+    /// Input tokens read from cache, and whether the provider reported any usage.
+    cached_tokens: i64,
+    usage_reported: bool,
 }
 
 /// Whether a CLI can still continue a session; its files may have been cleared.
@@ -294,6 +298,23 @@ fn session_exists(provider: &str, id: &str) -> bool {
 struct AgentContextEvent<'a> {
     conversation_id: &'a str,
     tokens: i64,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct AgentUsageEvent<'a> {
+    conversation_id: &'a str,
+    usage: &'a Usage,
+}
+
+/// Stands in until the provider reports, and for providers that never do. An
+/// `input` of 0 means unknown: a resumed session holds more than the new message.
+fn estimated_usage(input: i64, reply: &str) -> Usage {
+    Usage {
+        tokens: Tokens { input, output: conv_service::estimate_tokens(reply), ..Default::default() },
+        cost_usd: None,
+        source: Source::Estimated,
+    }
 }
 
 struct RunOutcome {
@@ -996,6 +1017,10 @@ pub async fn execute_prompt(
                     let mut exited_at: Option<Instant> = None;
                     let began = Instant::now();
                     let mut saved_at = Instant::now();
+                    let estimate_input =
+                        if resume.is_empty() { conv_service::estimate_tokens(&prompt_with_ctx) } else { 0 };
+                    let mut usage_at: Option<Instant> = None;
+                    let mut shown_usage: Option<Usage> = None;
                     while !state.finished {
                         if !run_limit.is_zero() && began.elapsed() > run_limit {
                             rh.timed_out.store(true, Ordering::SeqCst);
@@ -1054,6 +1079,18 @@ pub async fn execute_prompt(
                                         AgentActivityEvent { conversation_id: &conv_id, step: &step },
                                     );
                                 }
+                            }
+                        }
+                        if usage_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+                            usage_at = Some(Instant::now());
+                            let usage =
+                                state.usage().unwrap_or_else(|| estimated_usage(estimate_input, &state.text));
+                            if shown_usage.as_ref() != Some(&usage) {
+                                let _ = app_clone.emit(
+                                    "agent:usage",
+                                    AgentUsageEvent { conversation_id: &conv_id, usage: &usage },
+                                );
+                                shown_usage = Some(usage);
                             }
                         }
                         // Stream newly produced inline images or media files live as the agent works.
@@ -1171,10 +1208,13 @@ pub async fn execute_prompt(
                 std::thread::sleep(Duration::from_millis(150));
                 let err_buf = err_buf.lock().map(|b| b.clone()).unwrap_or_default();
                 let cancelled = rh.cancelled.load(Ordering::SeqCst);
+                let reported = state.usage().map(|u| u.tokens);
                 *report.lock().unwrap() = Measured {
                     session_id: state.session_id.clone().unwrap_or_default(),
                     context_tokens: state.context_tokens,
                     context_window: state.context_window,
+                    cached_tokens: reported.map_or(0, |t| t.cached),
+                    usage_reported: reported.is_some(),
                 };
 
                 let after = if is_git { git_changed_set(&cwd) } else { BTreeSet::new() };
@@ -1194,8 +1234,8 @@ pub async fn execute_prompt(
                     let partial = state.final_text();
                     let text = format!("{partial}\n\n{note}").trim().to_string();
                     return RunOutcome {
-                        in_tok: conv_service::estimate_tokens(&prompt_with_ctx),
-                        out_tok: conv_service::estimate_tokens(&text),
+                        in_tok: reported.map_or_else(|| conv_service::estimate_tokens(&prompt_with_ctx), |t| t.input),
+                        out_tok: reported.map_or_else(|| conv_service::estimate_tokens(&text), |t| t.output),
                         reply_text: text,
                         cost_usd: state.cost_usd,
                         new_files: diff_files,
@@ -1257,16 +1297,14 @@ pub async fn execute_prompt(
                         } else {
                             err_buf.trim().to_string()
                         };
-                        let it = if state.input_tokens > 0 {
-                            state.input_tokens
-                        } else {
-                            conv_service::estimate_tokens(&prompt_with_ctx)
-                        };
-                        let ot = if state.output_tokens > 0 {
-                            state.output_tokens
-                        } else {
-                            conv_service::estimate_tokens(&txt)
-                        };
+                        let it = reported
+                            .map(|t| t.input)
+                            .filter(|n| *n > 0)
+                            .unwrap_or_else(|| conv_service::estimate_tokens(&prompt_with_ctx));
+                        let ot = reported
+                            .map(|t| t.output)
+                            .filter(|n| *n > 0)
+                            .unwrap_or_else(|| conv_service::estimate_tokens(&txt));
                         let names: Vec<String> = out_attachments.iter().map(|a| a.name.clone()).collect();
                         state.timeline.place_files(&names, &txt);
                         let parts = std::mem::take(&mut state.timeline).finish(&txt);
@@ -1342,9 +1380,23 @@ pub async fn execute_prompt(
                 let began = Instant::now();
                 let mut saved_at = Instant::now();
                 let mut so_far = String::new();
-                let reply = api::send(&endpoint, &model_name, &prompt_with_ctx, &turn_attachments, &handle.cancelled, |chunk| {
+                let estimate_input = conv_service::estimate_tokens(&prompt_with_ctx);
+                let mut usage_at: Option<Instant> = None;
+                let reply = api::send(&endpoint, &model_name, &prompt_with_ctx, &turn_attachments, &handle.cancelled, |chunk, tokens| {
                     let _ = app_clone.emit("agent:chunk", AgentChunkEvent { conversation_id: &conv_id, chunk });
                     so_far.push_str(chunk);
+                    if usage_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+                        usage_at = Some(Instant::now());
+                        let usage = if tokens.input > 0 {
+                            // The output count arrives at the end of the stream.
+                            let output = tokens.output.max(conv_service::estimate_tokens(&so_far));
+                            Usage { tokens: Tokens { output, ..tokens }, cost_usd: None, source: Source::Reported }
+                        } else {
+                            estimated_usage(estimate_input, &so_far)
+                        };
+                        let _ = app_clone
+                            .emit("agent:usage", AgentUsageEvent { conversation_id: &conv_id, usage: &usage });
+                    }
                     if saved_at.elapsed() > Duration::from_secs(3) {
                         saved_at = Instant::now();
                         save_partial(&app_clone, &run_id, &[Part::Text { text: so_far.clone() }]);
@@ -1354,8 +1406,11 @@ pub async fn execute_prompt(
                         handle.cancelled.store(true, Ordering::SeqCst);
                     }
                 });
-                if reply.input_tokens > 0 {
-                    report.lock().unwrap().context_tokens = reply.input_tokens + reply.output_tokens;
+                if reply.usage.input > 0 {
+                    let mut measured = report.lock().unwrap();
+                    measured.context_tokens = reply.usage.input + reply.usage.output;
+                    measured.cached_tokens = reply.usage.cached;
+                    measured.usage_reported = true;
                 }
                 let timed_out = handle.timed_out.load(Ordering::SeqCst);
                 let was_cancelled = handle.cancelled.load(Ordering::SeqCst) && !timed_out;
@@ -1366,13 +1421,13 @@ pub async fn execute_prompt(
                     _ => reply.text.clone(),
                 };
                 RunOutcome {
-                    in_tok: if reply.input_tokens > 0 {
-                        reply.input_tokens
+                    in_tok: if reply.usage.input > 0 {
+                        reply.usage.input
                     } else {
                         conv_service::estimate_tokens(&prompt_with_ctx)
                     },
-                    out_tok: if reply.output_tokens > 0 {
-                        reply.output_tokens
+                    out_tok: if reply.usage.output > 0 {
+                        reply.usage.output
                     } else {
                         conv_service::estimate_tokens(&reply.text)
                     },
@@ -1462,6 +1517,7 @@ pub async fn execute_prompt(
         )?;
         {
             let m = measured.lock().unwrap();
+            conv_service::set_usage(&conn, &msg.id, m.cached_tokens, !m.usage_reported)?;
             if run_status == "failed" {
                 conv_service::clear_session(&conn, &conversation_id)?;
             } else {
@@ -1601,6 +1657,8 @@ mod tests {
             model: String::new(),
             input_tokens: 0,
             output_tokens: 0,
+            cached_tokens: 0,
+            usage_estimated: false,
             cost_usd: 0.0,
             created_at: String::new(),
             attachments: Vec::new(),

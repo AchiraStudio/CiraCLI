@@ -6,6 +6,8 @@ import {
   AgentActivityEvent,
   AgentChunkEvent,
   AgentMediaEvent,
+  AgentUsageEvent,
+  Usage,
   AgentRun,
   api,
   Attachment,
@@ -75,6 +77,7 @@ export interface LiveRunState {
   streamingParts: Part[];
   streamingActivity: string | null;
   streamingAttachments: Attachment[];
+  usage?: Usage;
   /** Sent from somewhere else; this window only follows it. */
   external?: boolean;
 }
@@ -817,6 +820,15 @@ export const useStore = create<State>((set, get) => {
                 : s,
             );
           });
+          await listen<AgentUsageEvent>("agent:usage", ({ payload }) => {
+            set((s) => {
+              const run = s.activeRuns[payload.conversationId];
+              if (!run) return s;
+              return {
+                activeRuns: { ...s.activeRuns, [payload.conversationId]: { ...run, usage: payload.usage } },
+              };
+            });
+          });
           await listen<AgentMediaEvent>("agent:media", ({ payload }) => {
             set((s) => {
               const run = s.activeRuns[payload.conversationId];
@@ -892,6 +904,11 @@ export const useStore = create<State>((set, get) => {
         });
 
         api.providerUsage().then((quotaUsage) => set({ quotaUsage })).catch(() => {});
+        // Quota windows move while agents work, not only when they finish.
+        setInterval(() => {
+          if (Object.keys(get().activeRuns).length === 0) return;
+          api.providerUsage().then((quotaUsage) => set({ quotaUsage })).catch(() => {});
+        }, 90_000);
         loadProjectSideData(firstProj);
         if (firstProj) {
           const [projectStats, gitChanges] = await Promise.all([

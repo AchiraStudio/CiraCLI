@@ -39,6 +39,10 @@ pub struct ChatMessage {
     pub model: String,
     pub input_tokens: i64,
     pub output_tokens: i64,
+    /// The part of the input the provider read from its cache.
+    pub cached_tokens: i64,
+    /// The counts were worked out here because the provider did not report them.
+    pub usage_estimated: bool,
     pub cost_usd: f64,
     pub created_at: String,
     pub attachments: Vec<Attachment>,
@@ -161,6 +165,8 @@ fn map_msg(r: &Row) -> rusqlite::Result<ChatMessage> {
         created_at: r.get(9)?,
         attachments: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default(),
         parts: serde_json::from_str(&r.get::<_, String>(11)?).unwrap_or_default(),
+        cached_tokens: r.get(12)?,
+        usage_estimated: r.get(13)?,
     })
 }
 
@@ -219,7 +225,7 @@ pub fn create(
 pub fn get_detail(conn: &Connection, id: &str) -> AppResult<ConversationDetail> {
     let conversation = get(conn, id)?;
     let mut msg_stmt = conn.prepare(
-        "SELECT id, conversation_id, role, content, provider, model, input_tokens, output_tokens, cost_usd, created_at, attachments, parts
+        "SELECT id, conversation_id, role, content, provider, model, input_tokens, output_tokens, cost_usd, created_at, attachments, parts, cached_tokens, usage_estimated
          FROM messages WHERE conversation_id = ?1 ORDER BY created_at ASC, rowid ASC",
     )?;
     let messages = msg_stmt.query_map([id], map_msg)?.collect::<Result<Vec<_>, _>>()?;
@@ -373,9 +379,9 @@ pub fn fork(conn: &Connection, conversation_id: &str, message_id: Option<&str>) 
     )?;
     conn.execute(
         "INSERT INTO messages (id, conversation_id, role, content, provider, model, input_tokens, output_tokens,
-                               cost_usd, created_at, attachments, parts)
+                               cost_usd, created_at, attachments, parts, cached_tokens, usage_estimated)
          SELECT lower(hex(randomblob(16))), ?1, role, content, provider, model, input_tokens, output_tokens,
-                cost_usd, created_at, attachments, parts
+                cost_usd, created_at, attachments, parts, cached_tokens, usage_estimated
          FROM messages WHERE conversation_id = ?2 AND rowid <= ?3 ORDER BY rowid",
         params![copy.id, conversation_id, last],
     )?;
@@ -384,6 +390,14 @@ pub fn fork(conn: &Connection, conversation_id: &str, message_id: Option<&str>) 
 
 pub fn estimate_tokens(text: &str) -> i64 {
     ((text.chars().count() as f64) / 3.8).ceil() as i64
+}
+
+pub fn set_usage(conn: &Connection, message_id: &str, cached: i64, estimated: bool) -> AppResult<()> {
+    conn.execute(
+        "UPDATE messages SET cached_tokens = ?2, usage_estimated = ?3 WHERE id = ?1",
+        params![message_id, cached, estimated],
+    )?;
+    Ok(())
 }
 
 pub fn set_parts(conn: &Connection, message_id: &str, parts: &[Part]) -> AppResult<()> {
@@ -461,7 +475,7 @@ pub fn add_message(
         [conversation_id],
     )?;
     conn.query_row(
-        "SELECT id, conversation_id, role, content, provider, model, input_tokens, output_tokens, cost_usd, created_at, attachments, parts
+        "SELECT id, conversation_id, role, content, provider, model, input_tokens, output_tokens, cost_usd, created_at, attachments, parts, cached_tokens, usage_estimated
          FROM messages WHERE id = ?1",
         [&id],
         map_msg,

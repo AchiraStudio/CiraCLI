@@ -126,6 +126,10 @@ export interface ChatMessage {
   model: string;
   inputTokens: number;
   outputTokens: number;
+  /** The part of the input read from the provider's cache. */
+  cachedTokens?: number;
+  /** The provider reported no usage, so the counts are estimates. */
+  usageEstimated?: boolean;
   costUsd: number;
   createdAt: string;
   attachments?: Attachment[];
@@ -433,6 +437,21 @@ export interface AgentActivityEvent {
 export interface AgentMediaEvent {
   conversationId: string;
   attachment: Attachment;
+}
+
+/** What a running reply has used. `input` includes `cached`; an input of 0 is unknown. */
+export interface Usage {
+  input: number;
+  cached: number;
+  output: number;
+  reasoning: number;
+  costUsd: number | null;
+  source: "reported" | "estimated" | "final";
+}
+
+export interface AgentUsageEvent {
+  conversationId: string;
+  usage: Usage;
 }
 
 export interface PromptTurnResult {

@@ -1,6 +1,7 @@
 //! Direct API endpoints (bring your own key). Chat only: no tools, no file edits.
 //! Keys live in the OS credential store, never in the database or the frontend.
 use super::discovery::{ModelOption, ProviderStatus};
+use super::usage::Tokens;
 use crate::app::errors::{AppError, AppResult};
 use crate::app::redact::redact;
 use crate::attachments::service::Attachment;
@@ -226,8 +227,7 @@ fn user_content(endpoint: &Endpoint, prompt: &str, attachments: &[Attachment]) -
 #[derive(Debug, Default)]
 pub struct Reply {
     pub text: String,
-    pub input_tokens: i64,
-    pub output_tokens: i64,
+    pub usage: Tokens,
     pub error: Option<String>,
 }
 
@@ -238,12 +238,7 @@ fn feed(reply: &mut Reply, data: &Value) -> Option<String> {
         return None;
     }
     let usage = if data["usage"].is_object() { &data["usage"] } else { &data["message"]["usage"] };
-    if let Some(n) = usage["input_tokens"].as_i64().or_else(|| usage["prompt_tokens"].as_i64()) {
-        reply.input_tokens = n;
-    }
-    if let Some(n) = usage["output_tokens"].as_i64().or_else(|| usage["completion_tokens"].as_i64()) {
-        reply.output_tokens = n;
-    }
+    reply.usage.merge(Tokens::parse(usage));
     let chunk = data["delta"]["text"].as_str().or_else(|| data["choices"][0]["delta"]["content"].as_str())?;
     reply.text.push_str(chunk);
     Some(chunk.to_string())
@@ -256,7 +251,7 @@ pub fn send(
     prompt: &str,
     attachments: &[Attachment],
     cancelled: &AtomicBool,
-    mut on_chunk: impl FnMut(&str),
+    mut on_chunk: impl FnMut(&str, Tokens),
 ) -> Reply {
     let mut reply = Reply::default();
     let key = key_of(&conn_endpoint.id).unwrap_or_default();
@@ -310,7 +305,7 @@ pub fn send(
         if let Ok(value) = serde_json::from_str::<Value>(data)
             && let Some(chunk) = feed(&mut reply, &value)
         {
-            on_chunk(&chunk);
+            on_chunk(&chunk, reply.usage);
         }
     }
     reply
@@ -433,7 +428,7 @@ mod tests {
         assert_eq!(feed(&mut reply, &anthropic).as_deref(), Some("lo"));
         feed(&mut reply, &json!({ "message": { "usage": { "input_tokens": 12 } } }));
         feed(&mut reply, &json!({ "usage": { "output_tokens": 3 } }));
-        assert_eq!((reply.text.as_str(), reply.input_tokens, reply.output_tokens), ("Hello", 12, 3));
+        assert_eq!((reply.text.as_str(), reply.usage.input, reply.usage.output), ("Hello", 12, 3));
         feed(&mut reply, &json!({ "error": { "message": "bad key" } }));
         assert_eq!(reply.error.as_deref(), Some("bad key"));
     }

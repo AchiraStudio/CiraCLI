@@ -2,14 +2,9 @@ import { useEffect, useState } from "react";
 import { RefreshCw, Square } from "lucide-react";
 import { usePick } from "../store";
 import { tools } from "../tools-api";
+import { fmtTokens, USAGE_LABELS, usageText } from "../usage";
 import FileTree from "./FileTree";
 import Module from "./Module";
-
-function fmtTokens(n: number) {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(n);
-}
 
 /** "Weekly Limit Remaining" and "5-Hour Session" become short, comparable names. */
 function windowName(window: string) {
@@ -68,6 +63,7 @@ export default function RightBar() {
     compactNow,
     graph,
     setFilesTab,
+    messages,
   } = usePick(
     "selectedProjectId",
     "projects",
@@ -99,6 +95,7 @@ export default function RightBar() {
     "compactNow",
     "graph",
     "setFilesTab",
+    "messages",
   );
 
   const [fileList, setFileList] = useState<"tree" | "chat">("tree");
@@ -112,6 +109,20 @@ export default function RightBar() {
   const reported = ctx?.reportedInputTokens ?? 0;
   const liveQuota = quotaUsage.filter((q) => q.provider === activeProvider);
   const tightest = liveQuota.length > 0 ? Math.min(...liveQuota.map((q) => q.remainingPct)) : null;
+
+  const selectedRun = selectedConversationId ? activeRuns[selectedConversationId] : undefined;
+  const chatUsage = messages.reduce(
+    (sum, m) =>
+      m.role === "assistant"
+        ? {
+            input: sum.input + m.inputTokens,
+            cached: sum.cached + (m.cachedTokens ?? 0),
+            output: sum.output + m.outputTokens,
+            estimated: sum.estimated || Boolean(m.usageEstimated && m.inputTokens + m.outputTokens > 0),
+          }
+        : sum,
+    { input: 0, cached: 0, output: 0, estimated: false },
+  );
 
   const liveRunList = Object.values(activeRuns);
   const runningCount = liveRunList.length;
@@ -438,8 +449,26 @@ export default function RightBar() {
             </button>
           }
         >
+          {selectedRun && (
+            <div className="usage-run">
+              <div className="quota-head">
+                <span>This reply</span>
+                {selectedRun.usage && <span className="tiny-tag">{USAGE_LABELS[selectedRun.usage.source]}</span>}
+              </div>
+              <span className="muted-note">
+                {selectedRun.usage ? usageText(selectedRun.usage) : "No figures yet"}
+              </span>
+            </div>
+          )}
+          {chatUsage.input + chatUsage.output > 0 && (
+            <span className="muted-note">
+              This chat: {chatUsage.estimated ? "about " : ""}
+              {fmtTokens(chatUsage.input)} in
+              {chatUsage.cached > 0 && ` (${fmtTokens(chatUsage.cached)} cached)`}, {fmtTokens(chatUsage.output)} out
+            </span>
+          )}
           <span className="muted-note">
-            {fmtTokens(stats?.totalInputTokens ?? 0)} in, {fmtTokens(stats?.totalOutputTokens ?? 0)} out
+            Workspace: {fmtTokens(stats?.totalInputTokens ?? 0)} in, {fmtTokens(stats?.totalOutputTokens ?? 0)} out
             {(stats?.totalCostUsd ?? 0) > 0 && `, $${(stats?.totalCostUsd ?? 0).toFixed(2)}`}
           </span>
 
