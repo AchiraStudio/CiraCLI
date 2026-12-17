@@ -23,6 +23,10 @@ pub struct AppSettings {
     pub checkpoint_before_run: bool,
     /// Claude Code permission rules that are always refused, e.g. `Bash(rm:*)`.
     pub denied_rules: Vec<String>,
+    /// How often the agent CLIs are checked for updates. 0 turns checks off.
+    pub cli_check_minutes: u32,
+    /// Install CLI updates by themselves, but only while no agent is running.
+    pub cli_auto_update: bool,
 }
 
 impl Default for AppSettings {
@@ -32,6 +36,8 @@ impl Default for AppSettings {
             run_timeout_minutes: 0,
             checkpoint_before_run: false,
             denied_rules: Vec::new(),
+            cli_check_minutes: 5,
+            cli_auto_update: true,
         }
     }
 }

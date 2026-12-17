@@ -2029,6 +2029,11 @@ div.hub-page.empty-state { align-items: center; justify-content: center; }
   flex-direction: column;
   gap: 8px;
 }
+.change-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
 .acc-link-btn {
   align-self: flex-start;
   border: 0;

@@ -40,6 +40,11 @@ pub struct ActiveRuns {
 }
 
 impl ActiveRuns {
+    /// How many agents are working right now.
+    pub fn count(&self) -> usize {
+        self.runs.lock().unwrap().len()
+    }
+
     /// Stops every agent, so none keeps working after the app has gone.
     pub fn stop_all(&self) -> usize {
         let runs = self.runs.lock().unwrap();

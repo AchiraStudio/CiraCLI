@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { RefreshCw, Square } from "lucide-react";
 import { usePick } from "../store";
 import { tools } from "../tools-api";
@@ -29,6 +29,13 @@ function resetText(at: string | null) {
   return `resets in ${Math.round(minutes / 1440)} days`;
 }
 
+/** Git's own words for a change, shown as the sidebar groups. */
+const CHANGE_GROUPS = [
+  { status: "modified", label: "Updated", letter: "M" },
+  { status: "created", label: "Added", letter: "A" },
+  { status: "deleted", label: "Removed", letter: "D" },
+] as const;
+
 export default function RightBar() {
   const {
     selectedProjectId,
@@ -37,6 +44,7 @@ export default function RightBar() {
     projectKnowledge,
     gitChanges,
     refreshGitStatus,
+    watchGitStatus,
     stats,
     providers,
     quotaUsage,
@@ -67,6 +75,7 @@ export default function RightBar() {
     "projectKnowledge",
     "gitChanges",
     "refreshGitStatus",
+    "watchGitStatus",
     "stats",
     "providers",
     "quotaUsage",
@@ -117,6 +126,19 @@ export default function RightBar() {
   const activeMcps = mcpServers.filter((s) => s.enabled).length;
   const activeSkills = skills.filter((s) => s.enabled).length;
   const pinnedNotes = projectKnowledge.filter((k) => k.pinned).length;
+  // A repository has a .git folder, which is where the branch comes from.
+  const isGit = Boolean(projectStats?.gitBranch);
+
+  // Edits can come from outside the app too, so ask git again every few seconds while it is open.
+  useEffect(() => {
+    if (!selectedProjectId || !isGit) return;
+    const tick = () => {
+      if (!document.hidden) void watchGitStatus();
+    };
+    tick();
+    const timer = window.setInterval(tick, 4000);
+    return () => window.clearInterval(timer);
+  }, [selectedProjectId, isGit, watchGitStatus]);
 
   return (
     <aside className="right-bar" aria-label="Workspace inspector">
@@ -181,8 +203,11 @@ export default function RightBar() {
           </div>
         </Module>
 
-        {liveCommands.length > 0 && (
-          <Module id="runs" title="Running" summary={String(liveCommands.length)} summaryTone="accent" defaultOpen>
+        {/* Always mounted, so it neither flickers in and out nor forgets whether it is open. */}
+        <Module id="runs" title="Running" summary={String(liveCommands.length)} summaryTone="accent" defaultOpen>
+          {liveCommands.length === 0 ? (
+            <span className="muted-note">Nothing running.</span>
+          ) : (
             <ul className="run-list">
               {liveCommands.map(({ conversationId, step }) => (
                 <li key={`${conversationId}-${step.id}`} className="run-row is-running">
@@ -204,22 +229,23 @@ export default function RightBar() {
                 </li>
               ))}
             </ul>
+          )}
+          {runningCount > 1 && (
             <div className="acc-links">
-              {runningCount > 1 && (
-                <button type="button" className="acc-link-btn" onClick={() => void tools.cancelAllRuns()}>
-                  Stop all
-                </button>
-              )}
+              <button type="button" className="acc-link-btn" onClick={() => void tools.cancelAllRuns()}>
+                Stop all
+              </button>
             </div>
-          </Module>
-        )}
+          )}
+        </Module>
 
-        {selectedProjectId && gitChanges.length > 0 && (
+        {selectedProjectId && isGit && (
           <Module
             id="git"
             title="Changes"
             summary={gitChanges.length}
-            summaryTone="warn"
+            summaryTone={gitChanges.length > 0 ? "warn" : "default"}
+            defaultOpen
             action={
               <button
                 type="button"
@@ -232,26 +258,43 @@ export default function RightBar() {
               </button>
             }
           >
-            <ul className="mod-list compact-list">
-              {gitChanges.slice(0, 6).map((g) => (
-                <li key={g.relPath} className="mod-row">
-                  <button
-                    type="button"
-                    className="mod-row-main"
-                    onClick={() => openChangeReview(g.relPath)}
-                    title={`Review diff for ${g.relPath}`}
-                  >
-                    <span className="file-row-line">
-                      <span className={`action-tag ${g.status}`}>{g.status[0]?.toUpperCase()}</span>
-                      <span className="mod-row-title">{g.relPath}</span>
+            {gitChanges.length === 0 ? (
+              <span className="muted-note">No changes since the last commit.</span>
+            ) : (
+              CHANGE_GROUPS.map((group) => {
+                const items = gitChanges.filter((g) => g.status === group.status);
+                if (items.length === 0) return null;
+                return (
+                  <div key={group.status} className="change-group">
+                    <span className="muted-note">
+                      {group.label} ({items.length})
                     </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <button type="button" className="acc-link-btn" onClick={() => openChangeReview(null)}>
-              Review all {gitChanges.length}
-            </button>
+                    <ul className="mod-list compact-list">
+                      {items.slice(0, 6).map((g) => (
+                        <li key={g.relPath} className="mod-row">
+                          <button
+                            type="button"
+                            className="mod-row-main"
+                            onClick={() => openChangeReview(g.relPath)}
+                            title={`Review diff for ${g.relPath}`}
+                          >
+                            <span className="file-row-line">
+                              <span className={`action-tag ${g.status}`}>{group.letter}</span>
+                              <span className="mod-row-title">{g.relPath}</span>
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })
+            )}
+            {gitChanges.length > 0 && (
+              <button type="button" className="acc-link-btn" onClick={() => openChangeReview(null)}>
+                Review all {gitChanges.length}
+              </button>
+            )}
           </Module>
         )}
 

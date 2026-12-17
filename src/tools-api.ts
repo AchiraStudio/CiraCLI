@@ -7,6 +7,21 @@ export interface AppSettings {
   runTimeoutMinutes: number;
   checkpointBeforeRun: boolean;
   deniedRules: string[];
+  cliCheckMinutes: number;
+  cliAutoUpdate: boolean;
+}
+
+export interface CliUpdate {
+  id: string;
+  name: string;
+  installed: string;
+  /** Empty when the CLI does not publish its latest version where CiraCLI can read it. */
+  latest: string;
+  state: "current" | "outdated" | "unknown";
+  /** Whether CiraCLI can install the update itself. */
+  updatable: boolean;
+  /** What the last update attempt said, if any. */
+  message: string;
 }
 
 export interface CheckCommand {
@@ -106,6 +121,9 @@ export interface CustomCli {
 export const tools = {
   settingsGet: () => invoke<AppSettings>("settings_get"),
   settingsSet: (settings: AppSettings) => invoke<AppSettings>("settings_set", { settings }),
+  cliUpdates: () => invoke<CliUpdate[]>("cli_updates_get"),
+  checkCliUpdates: () => invoke<CliUpdate[]>("cli_updates_check"),
+  updateCli: (id: string) => invoke<CliUpdate[]>("cli_update_now", { id }),
   contextGet: (projectId: string) => invoke<ProjectContext>("project_context_get", { projectId }),
   contextSet: (projectId: string, context: ProjectContext) =>
     invoke<ProjectContext>("project_context_set", { projectId, context }),

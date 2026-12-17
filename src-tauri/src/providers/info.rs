@@ -84,7 +84,8 @@ fn auth(id: &str) -> &'static str {
     if has_file || has_variable { "signed_in" } else { "unknown" }
 }
 
-fn version(binary: &str) -> String {
+/// The first line of `<binary> --version`, or empty if it does not answer in time.
+pub fn version(binary: &str) -> String {
     let mut cmd = Command::new(binary);
     cmd.arg("--version")
         .env_remove("CLAUDECODE")

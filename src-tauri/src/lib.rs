@@ -84,6 +84,8 @@ pub fn run() {
             let rc_state = remote::RemoteControlState::default();
             remote::attach_event_bridge(app.handle(), &rc_state);
             app.manage(rc_state);
+            let updates_app = app.handle().clone();
+            tauri::async_runtime::spawn(providers::updates::run_schedule(updates_app));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -174,6 +176,9 @@ pub fn run() {
             skills::commands::skill_sync_to_clis,
             skills::commands::skill_export,
             skills::commands::skill_preview,
+            providers::updates::cli_updates_get,
+            providers::updates::cli_updates_check,
+            providers::updates::cli_update_now,
             providers::commands::provider_detect,
             providers::commands::provider_usage,
             providers::commands::agent_send_prompt,

@@ -43,6 +43,13 @@ import { modelFor, saveChoice, savedChoices } from "./models";
 import { tools } from "./tools-api";
 
 export type CenterView = "chat" | "files" | "terminal" | "tasks" | "mcp" | "skills" | "models" | "settings";
+
+/** Only one quiet git poll at a time. */
+let gitWatchBusy = false;
+
+function sameChanges(a: GitChangeItem[], b: GitChangeItem[]) {
+  return a.length === b.length && a.every((x, i) => x.relPath === b[i].relPath && x.status === b[i].status && x.staged === b[i].staged);
+}
 export type FilesTab = "review" | "intelligence" | "graph" | "files" | "search" | "checks";
 
 export const DEFAULT_COMPACT_AT = 400_000;
@@ -178,6 +185,7 @@ interface State {
   toggleTheme: () => void;
   refreshProviders: () => Promise<void>;
   refreshGitStatus: () => Promise<void>;
+  watchGitStatus: () => Promise<void>;
   refreshCheckpoints: () => Promise<void>;
   createCheckpoint: (label: string) => Promise<void>;
   restoreCheckpoint: (refName: string) => Promise<void>;
@@ -641,6 +649,25 @@ export const useStore = create<State>((set, get) => {
         set({ gitChanges });
       }),
 
+    // Keeps the Changes list current while a git project is open. Quiet: a failed
+    // poll is retried on the next tick, and nothing re-renders unless the list changed.
+    watchGitStatus: async () => {
+      const pid = get().selectedProjectId;
+      if (!pid || gitWatchBusy) return;
+      gitWatchBusy = true;
+      try {
+        const next = await api.projectGitStatus(pid);
+        const current = get();
+        if (current.selectedProjectId === pid && !sameChanges(current.gitChanges, next)) {
+          set({ gitChanges: next });
+        }
+      } catch {
+        // Picked up by the next poll.
+      } finally {
+        gitWatchBusy = false;
+      }
+    },
+
     refreshCheckpoints: () =>
       guard(async () => {
         const pid = get().selectedProjectId;
@@ -757,6 +784,9 @@ export const useStore = create<State>((set, get) => {
           });
           await listen<ProviderStatus[]>("providers:updated", () => {
             void get().reloadProviders();
+          });
+          await listen<string[]>("cli-updates:notice", ({ payload }) => {
+            set({ notice: payload.join(" ") });
           });
           await listen<{ projectId: string }>("graph:updated", ({ payload }) => {
             if (payload.projectId === get().selectedProjectId) void refreshGraph(payload.projectId);

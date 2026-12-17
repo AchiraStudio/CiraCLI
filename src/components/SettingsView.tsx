@@ -1,12 +1,24 @@
 /** Run limits, permissions, providers, backups and the activity log. */
 import { useCallback, useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { Download, FolderOpen, Gauge, ScrollText, Settings, ShieldCheck, Square, Trash2, Upload } from "lucide-react";
+import {
+  Download,
+  FolderOpen,
+  Gauge,
+  RefreshCw,
+  ScrollText,
+  Settings,
+  ShieldCheck,
+  Square,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { errorMessage } from "../api";
 import { providerLabel } from "../labels";
 import { usePick } from "../store";
-import { ActivityEvent, AppSettings, CustomCli, ProviderInfo, tools } from "../tools-api";
+import { ActivityEvent, AppSettings, CliUpdate, CustomCli, ProviderInfo, tools } from "../tools-api";
 
 const STATE_MARK = { supported: "yes", unsupported: "no", unknown: "not verified" } as const;
 
@@ -110,6 +122,121 @@ function Limits() {
         </label>
       </section>
     </>
+  );
+}
+
+const CLI_STATE = {
+  current: "Up to date",
+  outdated: "Update available",
+  unknown: "Updates itself",
+} as const;
+
+function CliUpdates() {
+  const { showError, activeRuns } = usePick("showError", "activeRuns");
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [list, setList] = useState<CliUpdate[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    tools.settingsGet().then(setSettings, (e) => showError(errorMessage(e)));
+    tools.cliUpdates().then(setList, (e) => showError(errorMessage(e)));
+    const stop = listen<CliUpdate[]>("cli-updates:updated", ({ payload }) => setList(payload));
+    return () => void stop.then((off) => off());
+  }, [showError]);
+
+  if (!settings) return null;
+
+  const running = Object.keys(activeRuns).length;
+
+  async function apply(patch: Partial<AppSettings>) {
+    const next = { ...settings!, ...patch };
+    setSettings(next);
+    try {
+      await tools.settingsSet(next);
+    } catch (e) {
+      showError(errorMessage(e));
+    }
+  }
+
+  async function run(action: () => Promise<CliUpdate[]>) {
+    setBusy(true);
+    try {
+      setList(await action());
+    } catch (e) {
+      showError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="surface-card">
+      <div className="card-head">
+        <div>
+          <h2>
+            <RefreshCw size={14} aria-hidden="true" /> Agent CLI updates
+          </h2>
+          <p className="card-sub">
+            CiraCLI checks the installed agents for new versions. Updates wait until no agent is running.
+          </p>
+        </div>
+        <button type="button" className="btn-ghost" disabled={busy} onClick={() => void run(tools.checkCliUpdates)}>
+          <RefreshCw size={13} aria-hidden="true" />
+          Check now
+        </button>
+      </div>
+      <div className="form-grid">
+        <label className="field">
+          <span>Check every (minutes, 0 = never)</span>
+          <input
+            type="number"
+            min={0}
+            value={settings.cliCheckMinutes}
+            onChange={(e) => void apply({ cliCheckMinutes: Math.max(0, Number(e.target.value) || 0) })}
+          />
+        </label>
+      </div>
+      <label className="check-row">
+        <input
+          type="checkbox"
+          checked={settings.cliAutoUpdate}
+          onChange={(e) => void apply({ cliAutoUpdate: e.target.checked })}
+        />
+        <span>Install updates by themselves when no agent is running.</span>
+      </label>
+      {list.length === 0 ? (
+        <p className="card-sub">No installed agent CLI found yet. Check again after installing one.</p>
+      ) : (
+        list.map((c) => (
+          <div key={c.id} className="check-row" style={{ justifyContent: "space-between", gap: 12 }}>
+            <div>
+              <strong>{c.name}</strong>{" "}
+              <span className="card-sub">
+                {c.installed || "version unknown"}
+                {c.state === "outdated" ? ` → ${c.latest}` : ""}
+              </span>
+              {c.message && <p className="card-sub">{c.message}</p>}
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span className="card-sub">{CLI_STATE[c.state]}</span>
+              {c.updatable ? (
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  disabled={busy || running > 0}
+                  onClick={() => void run(() => tools.updateCli(c.id))}
+                >
+                  Update
+                </button>
+              ) : (
+                <span className="card-sub">Update it yourself</span>
+              )}
+            </div>
+          </div>
+        ))
+      )}
+      {running > 0 && <p className="card-sub">Updates wait until the {running === 1 ? "agent" : "agents"} finish.</p>}
+    </section>
   );
 }
 
@@ -361,6 +488,7 @@ export default function SettingsView() {
         </div>
       </div>
       <Limits />
+      <CliUpdates />
       <Providers />
       <Data />
       <Activity />

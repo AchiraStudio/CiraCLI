@@ -8,3 +8,4 @@ pub mod run;
 pub mod runs_repo;
 pub mod slots;
 pub mod timeline;
+pub mod updates;
