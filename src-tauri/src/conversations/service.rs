@@ -490,6 +490,7 @@ pub fn compose_prompt(
             let paths: Vec<&str> = m.attachments.iter().map(|a| a.path.as_str()).collect();
             body.push_str(&format!("\n[Files: {}]", paths.join(", ")));
         }
+        body.push_str(&super::compact::actions(m));
         let who = if m.role == "user" { "User" } else { "Assistant" };
         let turn = format!("{who}: {body}");
         let len = turn.chars().count();

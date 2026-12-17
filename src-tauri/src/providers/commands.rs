@@ -823,7 +823,7 @@ pub async fn execute_prompt(
             let mut prompt_with_ctx = if resume.is_empty() {
                 conv_service::compose_prompt(
                     &combined_instructions,
-                    &summary,
+                    &compact::carried(&summary, &history, &summary_upto),
                     compact::live(&history, &summary_upto),
                     &prompt_body,
                     budget,
@@ -1324,7 +1324,7 @@ pub async fn execute_prompt(
             let limit = compact::threshold(compact_at, &model);
             let prompt_with_ctx = conv_service::compose_prompt(
                 &combined_instructions,
-                &summary,
+                &compact::carried(&summary, &history, &summary_upto),
                 compact::live(&history, &summary_upto),
                 &clean,
                 if limit > 0 { limit as usize * 4 } else { 1_600_000 },
@@ -1554,7 +1554,12 @@ pub async fn context_preview(
     });
     if let Some(detail) = detail {
         let live = compact::live(&detail.messages, &detail.conversation.summary_upto);
-        let prompt = conv_service::compose_prompt("", &detail.conversation.summary, live, "", 1_600_000);
+        let summary = compact::carried(
+            &detail.conversation.summary,
+            &detail.messages,
+            &detail.conversation.summary_upto,
+        );
+        let prompt = conv_service::compose_prompt("", &summary, live, "", 1_600_000);
         // The request itself is not known yet.
         let history = prompt.trim_end().trim_end_matches("User request:").trim_end().to_string();
         if !history.is_empty() {
