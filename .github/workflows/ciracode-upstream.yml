@@ -1,0 +1,52 @@
+name: ciracode-upstream
+
+# Watches microsoft/vscode for new releases and proposes moving CiraCode to one.
+# It never publishes: a person merges, after the build and smoke test pass.
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency: ciracode-upstream
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Look for a newer release
+        id: upstream
+        run: node ciracode/upstream.mjs bump "$RUNNER_TEMP/notes.md"
+
+      - name: Open a pull request
+        if: steps.upstream.outputs.newer == 'true'
+        env:
+          TAG: ${{ steps.upstream.outputs.tag }}
+        run: |
+          branch="ciracode/upstream-$TAG"
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "A pull request for $TAG was already opened."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "Move CiraCode to Code - OSS $TAG"
+          git push origin "$branch"
+          gh pr create --head "$branch" --title "Move CiraCode to Code - OSS $TAG" --body-file "$RUNNER_TEMP/notes.md"
+          # Pushes made with the workflow token start nothing by themselves.
+          gh workflow run ciracode.yml --ref "$branch"
