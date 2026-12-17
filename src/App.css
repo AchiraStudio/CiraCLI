@@ -4,7 +4,8 @@
 @property --accent-border { syntax: "<color>"; inherits: true; initial-value: #e3a170; }
 
 :root,
-:root[data-theme="light"] {
+:root[data-theme="light"],
+[data-tone="light"] {
   --bg: #fbf7f3;
   --panel: #f4ede6;
   --surface: #ede3da;
@@ -48,7 +49,8 @@
   color-scheme: light;
 }
 
-:root[data-theme="dark"] {
+:root[data-theme="dark"],
+[data-tone="dark"] {
   --bg: #171210;
   --panel: #1f1916;
   --surface: #29211d;
@@ -267,7 +269,7 @@ button:not(:disabled):active { transform: scale(0.98); }
 }
 .shell.merged > .titlebar {
   position: absolute;
-  inset: 0 0 auto;
+  inset: var(--titlebar-top, 0px) 0 auto;
   display: flex;
   justify-content: space-between;
   pointer-events: none;
@@ -1630,7 +1632,7 @@ div.hub-page.empty-state { align-items: center; justify-content: center; }
   left: 50%;
   bottom: 0;
   transform: translateX(-50%);
-  width: min(560px, 92vw);
+  width: min(760px, 96vw);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1673,12 +1675,13 @@ div.hub-page.empty-state { align-items: center; justify-content: center; }
   -webkit-backdrop-filter: blur(18px) saturate(1.25);
 }
 .floating-nav-btn {
+  white-space: nowrap;
   padding: 6px 14px;
   font-size: 12.5px;
   font-weight: 500;
 }
 .shell.code .floating-nav-zone { width: min(860px, 96vw); }
-.shell.code .floating-nav-btn { padding: 6px 10px; white-space: nowrap; }
+.shell.code .floating-nav-btn { padding: 6px 10px; }
 @media (max-width: 900px) { .floating-nav-btn .dock-short { display: none; } }
 
 .composer-footer-links {
@@ -2442,7 +2445,7 @@ div.hub-page.empty-state { align-items: center; justify-content: center; }
   .drawer-left.open { position: absolute; top: 0; left: 8px; bottom: 8px; z-index: 35; width: 290px; max-width: calc(100vw - 16px); padding: 8px; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-overlay); }
   .files-grid, .form-grid, .form-grid.two, .review-split, .inspect-grid { grid-template-columns: 1fr; }
   .composer-bar { flex-wrap: wrap; }
-  button:not(.mini-icon):not(.copy-btn) { min-height: 40px; }
+  :root:not([data-assistant]) button:not(.mini-icon):not(.copy-btn) { min-height: 40px; }
 }
 
 @media (max-width: 520px) {
@@ -3068,7 +3071,8 @@ div.hub-page.empty-state { align-items: center; justify-content: center; }
   background: var(--surface);
 }
 .cselect-item.selected {
-  color: var(--accent-ink);
+  color: var(--accent-text);
+  background: var(--accent-tint);
   font-weight: 600;
 }
 .cselect-item:disabled {
@@ -3140,14 +3144,63 @@ html[data-remote] .shell { height: 100dvh; }
 .ciracode-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .ciracode-error { color: var(--danger-text); }
 
-/* The chat in CiraCode's sidebar */
-.assistant { height: 100vh; display: flex; flex-direction: column; min-width: 0; background: var(--bg); color: var(--text); }
-.assistant-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
-.assistant-chats { flex: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--raised); color: var(--text); font: inherit; font-size: 12px; }
-.assistant-context { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
-.assistant-context .chip-btn.off { opacity: 0.5; text-decoration: line-through; }
-.assistant .chat-head { justify-content: flex-end; min-height: 0; padding: 4px 8px; }
-.assistant .chat-head-text, .assistant .chat-head .btn-ghost[title^="New chat"] { display: none; }
+/* A part of the window that wears the editor's light or dark, not CiraCLI's. */
+[data-tone] { color: var(--text); }
+
+/* ---------- Sidebar figures and notes ---------- */
+.muted-note { font-size: 12px; line-height: 1.5; color: var(--muted); }
+.right-bar .acc-body { margin: 0 0 8px; padding: 10px; gap: 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--raised); }
+.right-bar .module-empty { justify-content: center; text-align: center; font-size: 12px; }
+.right-bar .acc-links { gap: 6px; }
+.right-bar .acc-body .acc-link-btn { align-self: flex-start; padding: 3px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); font-size: 11.5px; }
+.right-bar .acc-body .acc-link-btn:hover { border-color: var(--accent-border); background: var(--accent-tint); text-decoration: none; }
+.stat-block { display: flex; flex-direction: column; gap: 4px; }
+.stat-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin: 0; }
+.stat { min-width: 0; padding: 4px 7px; border-radius: 8px; background: var(--panel); }
+.stat dt { font-size: 10px; color: var(--muted); }
+.stat dd { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* ---------- The chat in CiraCode's sidebar ---------- */
+.assistant-app { height: 100vh; display: flex; flex-direction: column; min-width: 0; background: var(--bg); color: var(--text); font-size: 13px; }
+.assistant-head { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.assistant-head .icon-btn { flex: none; }
+.chat-picker { position: relative; flex: 1; min-width: 0; }
+.chat-picker .cselect-trigger { height: 30px; font-size: 12.5px; background: var(--raised); }
+.chat-picker-icon { flex: none; color: var(--accent-text); }
+/* Reaches under the two buttons beside it. */
+.cselect-menu.chat-picker-menu { position: absolute; top: calc(100% + 6px); left: 0; right: -68px; max-height: min(65vh, 440px); }
+.chat-picker-menu .cselect-item { flex: none; justify-content: flex-start; gap: 8px; }
+.chat-picker-menu .popover-label { flex: none; }
+.chat-picker-empty { padding: 4px 9px; font-size: 12px; color: var(--muted); }
 .assistant-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .assistant-toast { margin: 6px 8px 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--raised); color: var(--text); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
 .assistant-toast.error { border-color: var(--danger-border); background: var(--danger-tint); color: var(--danger-text); }
+
+.assistant-app .messages-scroll { padding: 12px 12px 8px; }
+.assistant-app .messages-inner { gap: 18px; }
+.assistant-app .msg-body, .assistant-app .md { font-size: 13px; line-height: 1.6; }
+.assistant-app .msg.user .msg-body { max-width: 94%; padding: 8px 12px; }
+.assistant-app .step-summary { font-size: 12.5px; }
+.assistant-app .chat-hero { padding: 16px 12px; }
+.assistant-app .hero-title { font-size: 1.2rem; }
+.assistant-app .hero-sub { font-size: 12.5px; }
+.assistant-app .chat-after { padding: 6px 12px 16px; }
+.assistant-app .starter-row { flex-direction: column; align-items: stretch; }
+.assistant-app .starter-btn { padding: 8px 12px; font-size: 12.5px; }
+/* The chat picker above does this. */
+.assistant-app .jump-projects { display: none; }
+.assistant-app .composer-wrap { padding: 0 8px 8px; }
+.assistant-app .composer-box textarea { min-height: 42px; font-size: 13px; }
+.assistant-app .composer-bar { flex-wrap: nowrap; min-width: 0; }
+.assistant-app .composer-plus { width: 30px; height: 30px; }
+.assistant-app .model-trigger { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
+.assistant-app .model-trigger-ctx { display: none; }
+.assistant-app .send-btn { flex: none; margin-left: auto; }
+.assistant-app .composer-footer { justify-content: center; }
+.assistant-app .mode-policy { display: none; }
+
+.context-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.context-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 8px; border: 1px solid var(--accent-border); border-radius: 6px; background: var(--accent-tint); color: var(--accent-text); font-size: 11px; font-weight: 600; cursor: pointer; }
+.context-chip svg { flex: none; }
+.context-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.context-chip.off { border-color: var(--border); background: transparent; color: var(--muted); text-decoration: line-through; }

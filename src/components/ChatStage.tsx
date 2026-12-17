@@ -40,6 +40,7 @@ import Markdown from "./Markdown";
 import Timeline, { unplacedFiles } from "./Timeline";
 import { usageText } from "../usage";
 import ContextModal from "./ContextModal";
+import { isAssistant } from "../remote-bridge";
 
 const PROJECT_STARTERS = [
   { Icon: Map, title: "Map the codebase", prompt: "Explain how this project is organised and where to start reading." },
@@ -318,14 +319,14 @@ function Setup() {
         No agent is available yet. Install Claude Code, Antigravity, Codex, Gemini CLI or OpenCode and sign in to it,
         or add your own API key.
       </p>
-      <div>
+      {!isAssistant && <div>
         <button type="button" className="btn-primary" onClick={() => setCenterView("models")}>
           Add an API key
         </button>
         <button type="button" className="btn-ghost" onClick={refreshProviders} disabled={refreshingProviders}>
           {refreshingProviders ? "Looking..." : "Detect again"}
         </button>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -457,7 +458,8 @@ export default function ChatStage() {
 
   return (
     <div className={empty ? "chat-stage is-empty" : "chat-stage"}>
-      <header className="chat-head">
+      {/* CiraCode's sidebar has its own, narrower header. */}
+      {!isAssistant && <header className="chat-head">
         <div className="chat-head-text">
           <h1>{conversation?.title ?? "New chat"}</h1>
           <p>
@@ -511,7 +513,7 @@ export default function ChatStage() {
             <span>New chat</span>
           </button>
         )}
-      </header>
+      </header>}
 
       {conversation?.role && <TaskBar conversation={conversation} busy={working} />}
 

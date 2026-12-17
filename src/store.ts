@@ -243,6 +243,10 @@ interface State {
   ciracodeAction: (action: "check" | "install" | "close" | "rollback") => Promise<void>;
   /** How tall the editor's title bar is, once it has made room for CiraCLI's controls; 0 until then. */
   editorBar: number;
+  /** How far down the editor's title bar starts. */
+  editorTop: number;
+  /** Whether the editor's title bar is light or dark, whatever theme it wears. */
+  editorTone: "light" | "dark" | null;
   editorContext: EditorContext | null;
   contextOff: ContextKey[];
   toggleContext: (key: ContextKey) => void;
@@ -1073,6 +1077,8 @@ export const useStore = create<State>((set, get) => {
     mode: readMode(),
     ciracode: null,
     editorBar: 0,
+    editorTop: 0,
+    editorTone: null,
     editorContext: null,
     contextOff: [],
     toggleContext: (key) =>
@@ -1276,7 +1282,12 @@ export const useStore = create<State>((set, get) => {
       // In CiraCode's sidebar the message carries what the user is looking at.
       const clean =
         isAssistant && typed && !typed.startsWith("/")
-          ? typed + contextBlock(get().editorContext, get().contextOff)
+          ? typed +
+            contextBlock(
+              get().editorContext,
+              get().contextOff,
+              get().projects.find((p) => p.id === get().selectedProjectId)?.root,
+            )
           : typed;
       const currentCid = options?.conversationId ?? get().selectedConversationId;
       if (!clean && attachments.length === 0) {

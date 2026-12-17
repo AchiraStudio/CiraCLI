@@ -1,4 +1,4 @@
-import { isRemote } from "../remote-bridge";
+import { isAssistant, isRemote } from "../remote-bridge";
 import { ClipboardEvent, FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -26,6 +26,7 @@ import { ChatMode, usePick } from "../store";
 import { formatContext, providerLabel, modePolicy } from "../labels";
 import { spring } from "../ui/motion";
 import AttachmentStrip from "./AttachmentStrip";
+import ContextChips from "./ContextChips";
 
 const MODES: { id: ChatMode; label: string; hint: string; Icon: typeof Pencil }[] = [
   { id: "chat", label: "Accept Edits", hint: "Normal turn, the agent may edit files", Icon: Pencil },
@@ -468,6 +469,7 @@ export default function Composer({
       </AnimatePresence>
 
       <div className={dragging ? "composer-box is-dragging" : "composer-box"}>
+        {isAssistant && <ContextChips />}
         {attachments.length > 0 && (
           <AttachmentStrip attachments={attachments} compact onRemove={removeAttachment} />
         )}
@@ -648,7 +650,7 @@ export default function Composer({
           {modePolicy(activeProvider, chatMode)}
         </span>
 
-        <div className="composer-footer-links">
+        {!isAssistant && <div className="composer-footer-links">
           <button type="button" className="mcp-link-btn" onClick={() => setCenterView("mcp")}>
             <Plug size={12} aria-hidden="true" />
             <span>{tools.length} MCP</span>
@@ -657,7 +659,7 @@ export default function Composer({
             <Sparkles size={12} aria-hidden="true" />
             <span>{activeSkills.length} skills</span>
           </button>
-        </div>
+        </div>}
       </div>
 
       {otherRunningCount > 0 && (

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { RefreshCw, Square } from "lucide-react";
 import { usePick } from "../store";
 import { tools } from "../tools-api";
-import { fmtTokens, USAGE_LABELS, usageText } from "../usage";
+import { fmtTokens, USAGE_LABELS } from "../usage";
 import FileTree from "./FileTree";
 import Module from "./Module";
 
@@ -22,6 +22,28 @@ function resetText(at: string | null) {
   if (minutes < 60) return `resets in ${minutes}m`;
   if (minutes < 2880) return `resets in ${Math.floor(minutes / 60)}h ${minutes % 60}m`;
   return `resets in ${Math.round(minutes / 1440)} days`;
+}
+
+/** A few figures side by side, each under its name. */
+function Stats({ title, tag, items }: { title?: string; tag?: string; items: [string, string][] }) {
+  return (
+    <div className="stat-block">
+      {title && (
+        <div className="quota-head">
+          <span>{title}</span>
+          {tag && <span className="tiny-tag">{tag}</span>}
+        </div>
+      )}
+      <dl className="stat-grid">
+        {items.map(([name, value]) => (
+          <div key={name} className="stat" title={`${name}: ${value}`}>
+            <dt>{name}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
 }
 
 /** Git's own words for a change, shown as the sidebar groups. */
@@ -217,7 +239,7 @@ export default function RightBar() {
         {/* Always mounted, so it neither flickers in and out nor forgets whether it is open. */}
         <Module id="runs" title="Running" summary={String(liveCommands.length)} summaryTone="accent" defaultOpen>
           {liveCommands.length === 0 ? (
-            <span className="muted-note">Nothing running.</span>
+            <div className="module-empty">Nothing running.</div>
           ) : (
             <ul className="run-list">
               {liveCommands.map(({ conversationId, step }) => (
@@ -270,7 +292,7 @@ export default function RightBar() {
             }
           >
             {gitChanges.length === 0 ? (
-              <span className="muted-note">No changes since the last commit.</span>
+              <div className="module-empty">No changes since the last commit.</div>
             ) : (
               CHANGE_GROUPS.map((group) => {
                 const items = gitChanges.filter((g) => g.status === group.status);
@@ -315,9 +337,15 @@ export default function RightBar() {
             title="Intelligence"
             summary={pinnedNotes > 0 ? `${pinnedNotes} pinned` : undefined}
           >
-            <span className="muted-note">
-              {graph ? `Code map: ${graph.files.length} files, ${graph.edges.length} links` : "Code map: building..."}
-            </span>
+            <Stats
+              title="Code map"
+              tag={graph ? undefined : "Building..."}
+              items={[
+                ["Files", graph ? String(graph.files.length) : "-"],
+                ["Links", graph ? String(graph.edges.length) : "-"],
+                ["Pinned", String(pinnedNotes)],
+              ]}
+            />
             <div className="acc-links">
               <button
                 type="button"
@@ -327,7 +355,7 @@ export default function RightBar() {
                   setCenterView("files");
                 }}
               >
-                Code map
+                Open map
               </button>
               <button type="button" className="acc-link-btn" onClick={openProjectIntelligence}>
                 {project?.instructions?.trim() ? "Notes and instructions" : "Add notes"}
@@ -449,28 +477,42 @@ export default function RightBar() {
             </button>
           }
         >
-          {selectedRun && (
-            <div className="usage-run">
-              <div className="quota-head">
-                <span>This reply</span>
-                {selectedRun.usage && <span className="tiny-tag">{USAGE_LABELS[selectedRun.usage.source]}</span>}
-              </div>
-              <span className="muted-note">
-                {selectedRun.usage ? usageText(selectedRun.usage) : "No figures yet"}
-              </span>
-            </div>
-          )}
+          {selectedRun &&
+            (selectedRun.usage ? (
+              <Stats
+                title="This reply"
+                tag={USAGE_LABELS[selectedRun.usage.source]}
+                items={[
+                  // Some CLIs only say what went in once the reply is done.
+                  ["In", selectedRun.usage.input > 0 ? fmtTokens(selectedRun.usage.input) : "-"],
+                  ["Cached", fmtTokens(selectedRun.usage.cached)],
+                  ["Out", fmtTokens(selectedRun.usage.output)],
+                  ...(selectedRun.usage.reasoning > 0 ? [["Reasoning", fmtTokens(selectedRun.usage.reasoning)] as [string, string]] : []),
+                  ...(selectedRun.usage.costUsd != null ? [["Cost", `$${selectedRun.usage.costUsd.toFixed(3)}`] as [string, string]] : []),
+                ]}
+              />
+            ) : (
+              <span className="muted-note">This reply: no figures yet</span>
+            ))}
           {chatUsage.input + chatUsage.output > 0 && (
-            <span className="muted-note">
-              This chat: {chatUsage.estimated ? "about " : ""}
-              {fmtTokens(chatUsage.input)} in
-              {chatUsage.cached > 0 && ` (${fmtTokens(chatUsage.cached)} cached)`}, {fmtTokens(chatUsage.output)} out
-            </span>
+            <Stats
+              title="This chat"
+              tag={chatUsage.estimated ? "Estimated" : undefined}
+              items={[
+                ["In", fmtTokens(chatUsage.input)],
+                ["Cached", fmtTokens(chatUsage.cached)],
+                ["Out", fmtTokens(chatUsage.output)],
+              ]}
+            />
           )}
-          <span className="muted-note">
-            Workspace: {fmtTokens(stats?.totalInputTokens ?? 0)} in, {fmtTokens(stats?.totalOutputTokens ?? 0)} out
-            {(stats?.totalCostUsd ?? 0) > 0 && `, $${(stats?.totalCostUsd ?? 0).toFixed(2)}`}
-          </span>
+          <Stats
+            title="Workspace"
+            items={[
+              ["In", fmtTokens(stats?.totalInputTokens ?? 0)],
+              ["Out", fmtTokens(stats?.totalOutputTokens ?? 0)],
+              ["Cost", `$${(stats?.totalCostUsd ?? 0).toFixed(2)}`],
+            ]}
+          />
 
           {providers
             .filter((p) => p.installed && (allAgents || p.id === activeProvider))

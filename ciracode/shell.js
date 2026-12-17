@@ -18,12 +18,26 @@
 `;
   document.head.append(style);
 
+  /** "dark" or "light", from whatever theme the editor wears. */
+  const toneOf = (bar) => {
+    const [r, g, b] = (getComputedStyle(bar).backgroundColor.match(/[\d.]+/g) ?? []).map(Number);
+    if (b === undefined) return null;
+    return 0.299 * r + 0.587 * g + 0.114 * b < 128 ? "dark" : "light";
+  };
+
   let height = -1;
+  let last = "";
   const report = () => {
-    const now = Math.round(document.querySelector(".part.titlebar")?.getBoundingClientRect().height ?? 0);
-    if (now === height) return;
-    height = now;
-    window.parent.postMessage({ type: "ciracli:shell", height }, "*");
+    const bar = document.querySelector(".part.titlebar");
+    const box = bar?.getBoundingClientRect();
+    height = Math.round(box?.height ?? 0);
+    // A banner, such as the one for an untrusted folder, sits above the title bar.
+    const top = Math.round(box?.top ?? 0);
+    const tone = bar ? toneOf(bar) : null;
+    const now = `${height} ${top} ${tone}`;
+    if (now === last) return;
+    last = now;
+    window.parent.postMessage({ type: "ciracli:shell", height, top, tone }, "*");
   };
 
   addEventListener("message", (event) => {
@@ -33,7 +47,7 @@
       document.documentElement.style.setProperty(`--ciracli-${side}`, `${width}px`);
     }
     // CiraCLI may have reloaded and be asking again.
-    height = -1;
+    last = "";
     report();
   });
 

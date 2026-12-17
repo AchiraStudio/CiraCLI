@@ -55,7 +55,7 @@ export function samePath(a: string, b: string) {
  * The editor context as it is added to a message. It is part of the message the
  * user sees, so nothing is sent behind their back.
  */
-export function contextBlock(context: EditorContext | null, off: ContextKey[]) {
+export function contextBlock(context: EditorContext | null, off: ContextKey[], chatFolder?: string) {
   if (!context) return "";
   const on = (key: ContextKey) => !off.includes(key);
   const lines: string[] = [];
@@ -73,5 +73,8 @@ export function contextBlock(context: EditorContext | null, off: ContextKey[]) {
   }
   const others = context.openFiles.filter((f) => f !== context.file);
   if (others.length > 0 && on("openFiles")) lines.push(`Other open files: ${others.join(", ")}`);
+  if (lines.length > 0 && context.folder && !(chatFolder && samePath(chatFolder, context.folder))) {
+    lines.unshift(`Folder open in the editor: ${context.folder}`);
+  }
   return lines.length > 0 ? `\n\n[From CiraCode]\n${lines.join("\n")}` : "";
 }

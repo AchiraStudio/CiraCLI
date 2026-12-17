@@ -57,14 +57,17 @@ fn address(root: &Path) -> AppResult<Address> {
         Some(a) => a.token.clone(),
         None => format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()),
     };
-    let port = saved
-        .and_then(|a| free(a.port))
+    // A busy port is often a server left by a CiraCLI that was killed. Stand in next
+    // to it, and go back to the saved port next time, so the settings come back.
+    let kept = saved.map(|a| a.port);
+    let port = kept
+        .and_then(|p| (p..=p.saturating_add(5)).find_map(free))
         .or_else(|| free(0))
         .ok_or_else(|| AppError::Invalid("No local port is free for CiraCode.".into()))?;
-    let address = Address { port, token };
     std::fs::create_dir_all(root)?;
-    std::fs::write(&file, serde_json::to_string(&address).map_err(|e| AppError::Internal(e.to_string()))?)?;
-    Ok(address)
+    let save = Address { port: kept.unwrap_or(port), token: token.clone() };
+    std::fs::write(&file, serde_json::to_string(&save).map_err(|e| AppError::Internal(e.to_string()))?)?;
+    Ok(Address { port, token })
 }
 
 /// Starts the server in `dir` and waits until it answers.
@@ -114,10 +117,13 @@ mod tests {
         let again = address(&root).unwrap();
         assert_eq!((again.port, again.token.as_str()), (first.port, first.token.as_str()));
 
-        let _taken = TcpListener::bind((Ipv4Addr::LOCALHOST, first.port)).unwrap();
+        let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, first.port)).unwrap();
         let moved = address(&root).unwrap();
         assert_ne!(moved.port, first.port);
         assert_eq!(moved.token, first.token);
+
+        drop(taken);
+        assert_eq!(address(&root).unwrap().port, first.port);
         let _ = std::fs::remove_dir_all(root);
     }
 }

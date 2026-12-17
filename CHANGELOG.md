@@ -1,12 +1,12 @@
 # Changelog
 
-## 0.1.4 - unreleased
+## 0.1.4 - 2026-12-17
 
 ### New
 
 - **CiraCode.** A code editor built from Code - OSS with Open VSX extensions. CiraCLI installs it, keeps it up to date and can go back a version. Switch with **Chat / Code** in the title bar and the window becomes CiraCode, with the editor's menu and search in the same bar; CiraCLI reopens in the mode you left.
 - **One bottom bar.** In Code it opens the Explorer, Search, Git, Run, Extensions, terminal and assistant, so the editor's sidebar has no tabs.
-- **The assistant in the editor.** CiraCode's right sidebar is CiraCLI's chat, with your agents, models and conversations. It can send the open file, selection and problems with your message, and you can leave any of them out.
+- **The assistant in the editor.** CiraCode's right sidebar is CiraCLI's chat, with your agents, models and conversations, in this project or any other. It can send the open file, selection and problems with your message, and you can leave any of them out.
 - **Live usage.** Input, cached and output tokens update while a reply runs, marked live, estimated or final.
 - **CLI updates.** CiraCLI checks the installed agents for new versions and updates them when none is running.
 
@@ -16,6 +16,8 @@
 - Compaction keeps your first request and latest instructions word for word, and records the files changed, commands run and errors.
 - The Running list stays in the sidebar, and git changes are grouped into updated, added and removed.
 - MCP, Skills and Models are in the bottom dock only.
+- The sidebar shows context, running commands, the code map and token use as cards with labelled figures.
+- Menus use the app's own style, and the picked item can be read in dark mode.
 - The Chat / Code switch and theme button sit beside the window buttons.
 - Files dragged onto the chat are attached, and tabs and files can be dragged inside CiraCode.
 - Antigravity replies record that reply's tokens instead of the whole session's.

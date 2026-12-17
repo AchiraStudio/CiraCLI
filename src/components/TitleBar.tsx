@@ -30,6 +30,8 @@ export default function TitleBar() {
   // Code has no CiraCLI sidebars to show or hide.
   const code = usePick("mode").mode === "code" && !isRemote;
   const app = code ? APPS.code : APPS.chat;
+  // Over the editor's own title bar, match it rather than CiraCLI's theme.
+  const editorTone = usePick("editorTone").editorTone;
 
   // The taskbar and Alt+Tab follow too.
   useEffect(() => {
@@ -64,7 +66,7 @@ export default function TitleBar() {
   const themeLabel = theme === "light" ? "Switch to dark mode" : "Switch to light mode";
 
   return (
-    <header className="titlebar" data-tauri-drag-region>
+    <header className="titlebar" data-tone={code ? (editorTone ?? undefined) : undefined} data-tauri-drag-region>
       <div className="titlebar-left" data-tauri-drag-region>
         {!code && <button
           type="button"

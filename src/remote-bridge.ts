@@ -192,6 +192,7 @@ if (isRemote) {
   token = readToken();
   patchInsecureContext();
   document.documentElement.dataset.remote = "";
+  if (isAssistant) document.documentElement.dataset.assistant = "";
   Object.assign(window, {
     __CIRACLI_IPC__: {
       metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },

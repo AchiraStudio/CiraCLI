@@ -30,7 +30,7 @@ export default function IdeStage() {
 
   // The editor's title bar reports its height, and asks to move the window.
   useEffect(() => {
-    useStore.setState({ editorBar: 0 });
+    useStore.setState({ editorBar: 0, editorTone: null });
     const win = getCurrentWindow();
     // How much of each end of the row CiraCLI's controls cover.
     const room = () => {
@@ -47,7 +47,7 @@ export default function IdeStage() {
       if (event.data?.type === "ciracli:shell") {
         const height = Number(event.data.height) || 0;
         const first = !useStore.getState().editorBar && height > 0;
-        useStore.setState({ editorBar: height });
+        useStore.setState({ editorBar: height, editorTop: Number(event.data.top) || 0, editorTone: event.data.tone === "dark" || event.data.tone === "light" ? event.data.tone : null });
         // The controls change shape once they share the editor's row.
         if (first) requestAnimationFrame(room);
       } else if (event.data?.type === "ciracli:drag") {

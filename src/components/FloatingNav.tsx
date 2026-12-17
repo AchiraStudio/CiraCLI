@@ -21,7 +21,6 @@ const NAV_ITEMS = ([
 
 // In Code the same bar holds the editor's views, in place of the tabs its sidebar had.
 const CODE_ITEMS: { id: string; label: string; Icon: typeof MessageSquare; command?: string }[] = [
-  { id: "chat", label: "Chat", Icon: MessageSquare },
   { id: "explorer", label: "Explorer", Icon: Files, command: "workbench.view.explorer" },
   { id: "search", label: "Search", Icon: Search, command: "workbench.view.search" },
   { id: "scm", label: "Git", Icon: GitBranch, command: "workbench.view.scm" },
@@ -35,7 +34,7 @@ const CODE_ITEMS: { id: string; label: string; Icon: typeof MessageSquare; comma
 const DOCK_SPRING = { type: "spring" as const, stiffness: 420, damping: 32, mass: 0.8 };
 
 export default function FloatingNav() {
-  const { mode, centerView, setCenterView, mcpServers, skills } = usePick("mode", "centerView", "setCenterView", "mcpServers", "skills");
+  const { mode, centerView, setCenterView, mcpServers, skills, editorTone } = usePick("mode", "centerView", "setCenterView", "mcpServers", "skills", "editorTone");
   const code = mode === "code" && !isRemote;
   const items: typeof CODE_ITEMS = code ? CODE_ITEMS : NAV_ITEMS;
   const [visible, setVisible] = useState(false);
@@ -122,6 +121,7 @@ export default function FloatingNav() {
         {visible && (
           <motion.nav
             className="floating-nav"
+            data-tone={code ? (editorTone ?? undefined) : undefined}
             aria-label="Views"
             onMouseEnter={onEnter}
             onMouseLeave={onLeave}

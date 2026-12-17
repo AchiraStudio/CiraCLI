@@ -58,6 +58,7 @@ export default function App() {
   const code = useStore((s) => s.mode === "code") && !isRemote;
   // Once CiraCode has made room in its title bar, CiraCLI's sits on top of it.
   const editorBar = useStore((s) => s.editorBar);
+  const editorTop = useStore((s) => s.editorTop);
   const merged = code && editorBar >= 30;
 
   // Once opened, a view stays mounted so its state survives switching away.
@@ -142,7 +143,7 @@ export default function App() {
     <MotionConfig reducedMotion="user">
       <div
         className={merged ? "shell code merged" : code ? "shell code" : "shell"}
-        style={merged ? ({ "--titlebar-h": `${editorBar}px` } as CSSProperties) : undefined}
+        style={merged ? ({ "--titlebar-h": `${editorBar}px`, "--titlebar-top": `${editorTop}px` } as CSSProperties) : undefined}
       >
         <TitleBar />
         {code && toasts}
