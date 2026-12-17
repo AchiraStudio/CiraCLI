@@ -326,19 +326,25 @@ pub fn project_stats(root: &Path) -> AppResult<ProjectStats> {
     Ok(ProjectStats { file_count, dir_count, git_branch: branch, total_bytes })
 }
 
-pub fn git_status(root: &Path) -> AppResult<Vec<GitChangeItem>> {
-    let root = canonical_dir(root)?;
-    if !root.join(".git").exists() {
-        return Ok(Vec::new());
-    }
+/// `git status` with one line per file: new folders are listed out, and
+/// non-English names are printed as they are instead of as escapes.
+pub fn git_status_command(root: &Path) -> std::process::Command {
     let mut cmd = std::process::Command::new("git");
-    cmd.args(["status", "--porcelain"]).current_dir(&root);
+    cmd.args(["-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all"]).current_dir(root);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let Ok(out) = cmd.output() else { return Ok(Vec::new()) };
+    cmd
+}
+
+pub fn git_status(root: &Path) -> AppResult<Vec<GitChangeItem>> {
+    let root = canonical_dir(root)?;
+    if !root.join(".git").exists() {
+        return Ok(Vec::new());
+    }
+    let Ok(out) = git_status_command(&root).output() else { return Ok(Vec::new()) };
     if !out.status.success() {
         return Ok(Vec::new());
     }
@@ -713,6 +719,23 @@ mod tests {
         fs::write(d.join("ignored.txt"), "").unwrap();
         let names: Vec<_> = list_dir(&d, "").unwrap().into_iter().map(|e| e.name).collect();
         assert_eq!(names, vec!["src", ".gitignore", "main.rs"]);
+    }
+
+    #[test]
+    fn git_status_lists_each_new_file_by_its_real_name() {
+        let d = tmp("git-status");
+        let init = std::process::Command::new("git").args(["init", "-q"]).current_dir(&d).status().unwrap();
+        assert!(init.success());
+        fs::create_dir(d.join("feature")).unwrap();
+        for name in ["feature/one.ts", "feature/two.ts", "caf\u{e9}.txt"] {
+            fs::write(d.join(name), "x").unwrap();
+        }
+        let items = git_status(&d).unwrap();
+        let mut paths: Vec<&str> = items.iter().map(|i| i.rel_path.as_str()).collect();
+        paths.sort_unstable();
+        assert_eq!(paths, ["caf\u{e9}.txt", "feature/one.ts", "feature/two.ts"]);
+        assert!(items.iter().all(|i| i.status == "created"));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -166,9 +166,10 @@ fn install_update(path: &str, id: &str, npm: Option<&str>) -> Option<(bool, Stri
 }
 
 /// Looks at every installed CLI, and installs updates as `install` allows.
-pub fn cycle(app: &AppHandle, install: Install) {
+/// Returns false, having done nothing, when another check is already under way.
+pub fn cycle(app: &AppHandle, install: Install) -> bool {
     if BUSY.swap(true, Ordering::SeqCst) {
-        return;
+        return false;
     }
     let _busy = Busy;
 
@@ -249,6 +250,7 @@ pub fn cycle(app: &AppHandle, install: Install) {
         drop(conn);
         let _ = app.emit(NOTICE_EVENT, &notices);
     }
+    true
 }
 
 /// The timer: check every `cli_check_minutes` (0 pauses it), and install when `cli_auto_update` is on.
@@ -296,9 +298,12 @@ pub async fn cli_update_now(app: AppHandle, runs: State<'_, ActiveRuns>, id: Str
         return Err(AppError::Invalid("Wait until no agent is running, then update.".into()));
     }
     let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || cycle(&handle, Install::Only(id)))
+    let ran = tauri::async_runtime::spawn_blocking(move || cycle(&handle, Install::Only(id)))
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
+    if !ran {
+        return Err(AppError::Invalid("A check is already running. Try again in a moment.".into()));
+    }
     Ok(STATE.lock().unwrap().clone())
 }
 

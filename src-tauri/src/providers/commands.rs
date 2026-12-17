@@ -237,14 +237,7 @@ pub(crate) fn kill_pid_tree(pid: u32) {
 }
 
 fn git_changed_set(cwd: &Path) -> BTreeSet<String> {
-    let mut cmd = Command::new("git");
-    cmd.args(["status", "--porcelain"]).current_dir(cwd);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let Ok(out) = cmd.output() else { return BTreeSet::new() };
+    let Ok(out) = crate::projects::service::git_status_command(cwd).output() else { return BTreeSet::new() };
     if !out.status.success() {
         return BTreeSet::new();
     }
