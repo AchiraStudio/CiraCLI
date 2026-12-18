@@ -1452,6 +1452,14 @@ pub async fn execute_prompt(
     drop(slot);
     drop(entry);
 
+    // Never save a blank bubble: say that nothing came back.
+    if outcome.reply_text.trim().is_empty() && outcome.attachments.is_empty() {
+        outcome.reply_text = format!("`{provider}` finished without a reply. Use Regenerate to try again.");
+        if !outcome.parts.is_empty() {
+            outcome.parts.push(Part::Text { text: outcome.reply_text.clone() });
+        }
+    }
+
     if writes
         && !isolated
         && !outcome.parts.is_empty()

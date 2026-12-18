@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0 - 2026-12-18
+
+### Fixed
+
+- A message to Claude Code could get an empty reply while the agent was cut off part way. This happened after an earlier reply left a command running in the background.
+- A run that returns nothing now says so instead of showing a blank reply.
+
+### Changed
+
+- Claude Code now waits for long commands instead of running them in the background, where they were stopped when the reply ended. Replies that run long commands take longer, and a command that exceeds Claude's time limit fails.
+
 ## 0.1.5 - 2026-12-17
 
 ### Better

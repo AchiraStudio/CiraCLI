@@ -134,6 +134,11 @@ pub fn build_command(input: &RunInput<'_>) -> PreparedCommand {
         "claude_code" => {
             json_stream = true;
             cmd.env_remove("CLAUDECODE");
+            // The process ends with the reply and takes background commands with
+            // it, so Claude has to wait for them instead.
+            if std::env::var_os("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS").is_none() {
+                cmd.env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1");
+            }
             cmd.args([
                 "-p",
                 "--output-format",
@@ -575,7 +580,17 @@ impl StreamState {
                 }
                 self.cost_usd = val.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0);
                 self.is_error = val.get("is_error").and_then(Value::as_bool).unwrap_or(false);
-                self.finished = true;
+                // Not every result answers the prompt: a background command left over
+                // from an earlier run is reported first, as a turn of its own.
+                let by_task = val.pointer("/origin/kind").and_then(Value::as_str) == Some("task-notification");
+                let silent = val.pointer("/usage/output_tokens").and_then(Value::as_i64).unwrap_or(0) == 0
+                    && self.final_text().is_empty()
+                    && !self.timeline.parts.iter().any(|p| matches!(p, Part::Step(s) if s.kind != "thinking"));
+                self.finished = self.is_error || !(by_task || silent);
+                if !self.finished {
+                    self.result_text = None;
+                    self.final_usage = None;
+                }
             }
             _ => {}
         }
@@ -798,6 +813,22 @@ mod tests {
         );
         s.feed_line("claude_code", r#"{"type":"result","usage":{"input_tokens":4,"cache_read_input_tokens":3000},"modelUsage":{"small":{"contextWindow":200000},"big":{"contextWindow":1000000}}}"#);
         assert_eq!((s.context_tokens, s.context_window, s.session_id.as_deref()), (2052, 1_000_000, Some("s1")));
+    }
+
+    #[test]
+    fn keeps_reading_past_a_leftover_task_turn() {
+        let mut s = StreamState::default();
+        s.feed_line("claude_code", r#"{"type":"result","result":"","usage":{"input_tokens":12},"is_error":false}"#);
+        assert!(!s.finished);
+        s.feed_line(
+            "claude_code",
+            r#"{"type":"result","result":"The task stopped.","origin":{"kind":"task-notification"},"is_error":false}"#,
+        );
+        assert!(!s.finished);
+        s.feed_line("claude_code", r#"{"type":"stream_event","event":{"delta":{"text":"Hello"}}}"#);
+        s.feed_line("claude_code", r#"{"type":"result","result":"Hello","is_error":false}"#);
+        assert!(s.finished);
+        assert_eq!(s.final_text(), "Hello");
     }
 
     #[test]
