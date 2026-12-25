@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.3 - 2026-12-26
+
+### New
+
+- **Skill folders.** Skills with subfolders such as `references/`, `scripts/` and examples are now copied into CiraCLI when imported, stay available even if the original folder moves, and travel with the skill to agents, CLI sync and folder exports.
+- Expand any skill in the **Skills** view to browse its folder tree, view or edit supporting files, create new nested files, import files or subfolders, open the folder on disk, or **Re-sync Source** from the original location.
+
+### Fixed
+
+- Skills with more than 24 supporting files or folders deeper than two levels no longer had later folders (such as `references/` and `scripts/`) cut off when delivered to agents.
+- Syncing skills to CLI folders and exporting a folder-structured skill now copy all supporting files alongside `SKILL.md`.
+
 ## 0.2.2 - 2026-12-25
 
 ### New
