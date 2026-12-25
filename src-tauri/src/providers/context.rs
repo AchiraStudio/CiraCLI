@@ -125,7 +125,12 @@ pub fn sections(input: &Inputs) -> Vec<Section> {
             .collect();
         out.extend(section(
             "Invoked skills",
-            skill_sync::format_invoked_skills(input.skills, input.invoked_custom, input.invoked_names),
+            skill_sync::format_invoked_skills(
+                input.skills,
+                input.invoked_custom,
+                input.invoked_names,
+                input.skills_dir,
+            ),
         ));
         // Claude Code is given these as a plugin and lists them itself. A general
         // chat sends only what was typed; `/name` still brings a skill in.
@@ -198,6 +203,7 @@ mod tests {
             source_path: String::new(),
             enabled: true,
             targets: vec![],
+            supporting_files: vec![],
             created_at: String::new(),
             updated_at: String::new(),
         };

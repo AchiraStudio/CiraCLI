@@ -636,8 +636,10 @@ pub async fn execute_prompt(
         .cloned()
         .collect();
     let managed_skills_dir = {
-        let (dir, skills) = (skills_dir, own_skills.clone());
-        tauri::async_runtime::spawn_blocking(move || skill_sync::write_skill_plugin(&dir, &skills).map(|_| dir))
+        let (dir, skills, app_root) = (skills_dir, own_skills.clone(), app_dir.clone());
+        tauri::async_runtime::spawn_blocking(move || {
+            skill_sync::write_skill_plugin(&dir, &skills, Some(&app_root)).map(|_| dir)
+        })
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?
             .map_err(|e| tracing::warn!("could not write skills: {e}"))

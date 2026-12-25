@@ -1,7 +1,7 @@
-/** Shows what one agent would receive for a skill, and saves the skill to a file. */
+/** Shows what one agent would receive for a skill, and exports it as a file or folder. */
 import { useState } from "react";
-import { save } from "@tauri-apps/plugin-dialog";
-import { Download } from "lucide-react";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { Download, FolderDown } from "lucide-react";
 import { errorMessage, Skill } from "../api";
 import { providerLabel } from "../labels";
 import { usePick } from "../store";
@@ -24,12 +24,25 @@ export default function SkillTools({ skill }: { skill: Skill }) {
     }
   }
 
+  const hasFolder = (skill.supportingFiles?.length ?? 0) > 0;
+
   async function exportSkill() {
     try {
+      if (hasFolder) {
+        const dir = await open({
+          directory: true,
+          multiple: false,
+          title: `Choose folder to export ${skill.name} into`,
+        });
+        if (typeof dir !== "string") return;
+        const written = await tools.skillExport(skill.id, dir, true);
+        setSaved(`Exported folder to ${written}`);
+        return;
+      }
       const path = await save({ defaultPath: "SKILL.md", filters: [{ name: "Skill Markdown", extensions: ["md"] }] });
       if (!path) return;
-      await tools.skillExport(skill.id, path);
-      setSaved(`Saved to ${path}`);
+      const written = await tools.skillExport(skill.id, path, false);
+      setSaved(`Saved to ${written}`);
     } catch (e) {
       showError(errorMessage(e));
     }
@@ -52,8 +65,8 @@ export default function SkillTools({ skill }: { skill: Skill }) {
           ]}
         />
         <button type="button" className="chip-btn" onClick={() => void exportSkill()}>
-          <Download size={12} aria-hidden="true" />
-          Export
+          {hasFolder ? <FolderDown size={12} aria-hidden="true" /> : <Download size={12} aria-hidden="true" />}
+          {hasFolder ? "Export Folder" : "Export"}
         </button>
       </div>
       {saved && <p className="muted-note">{saved}</p>}

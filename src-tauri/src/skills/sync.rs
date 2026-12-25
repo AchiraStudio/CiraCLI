@@ -2,8 +2,13 @@ use super::service::{Skill, SkillDirectory, SkillUpsertInput};
 use crate::app::errors::{AppError, AppResult};
 use crate::mcp::service::ALL_TARGETS;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+
+const MAX_SUPPORTING_DEPTH: usize = 8;
+const MAX_SUPPORTING_FILES: usize = 500;
+const MAX_SUPPORTING_FILE_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_READABLE_FILE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,12 +25,22 @@ pub struct DiscoveredSkill {
     pub supporting_files: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillFileContent {
+    pub rel_path: String,
+    pub content: String,
+    pub size_bytes: u64,
+    pub is_binary: bool,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillSyncReportItem {
     pub target: String,
     pub path: String,
     pub skill_count: usize,
+    pub supporting_file_count: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -35,6 +50,7 @@ pub struct SkillSyncPreviewItem {
     pub path: String,
     pub skill_names: Vec<String>,
     pub existing_count: usize,
+    pub supporting_file_count: usize,
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -89,36 +105,395 @@ pub fn parse_skill_markdown(raw: &str, fallback_name: &str) -> (String, String, 
     (name, description, body.trim().to_string(), tags, category, version)
 }
 
-fn collect_supporting_files(skill_dir: &Path) -> Vec<String> {
+fn is_ignored_dir(name: &str) -> bool {
+    name.starts_with('.') || matches!(name, "node_modules" | "__pycache__" | "target" | "venv")
+}
+
+fn is_ignored_file(name: &str) -> bool {
+    name.starts_with('.')
+        || name.eq_ignore_ascii_case("Thumbs.db")
+        || name.ends_with(".pyc")
+        || name.ends_with(".pyo")
+}
+
+pub fn collect_supporting_files(skill_dir: &Path) -> Vec<String> {
     let mut files = Vec::new();
     collect_supporting_inner(skill_dir, skill_dir, 0, &mut files);
     files.sort();
-    files.truncate(24);
     files
 }
 
 fn collect_supporting_inner(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) {
-    if depth > 2 || out.len() >= 24 {
+    if depth > MAX_SUPPORTING_DEPTH || out.len() >= MAX_SUPPORTING_FILES {
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.filter_map(Result::ok) {
-        let p = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') || name == "node_modules" {
+    let mut sorted: Vec<_> = entries.filter_map(Result::ok).collect();
+    sorted.sort_by_key(|e| e.file_name().to_string_lossy().to_ascii_lowercase());
+    for entry in sorted {
+        if out.len() >= MAX_SUPPORTING_FILES {
+            return;
+        }
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
             continue;
         }
-        if p.is_file() {
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if ft.is_dir() {
+            if is_ignored_dir(&name) {
+                continue;
+            }
+            collect_supporting_inner(root, &p, depth + 1, out);
+        } else if ft.is_file() {
+            if is_ignored_file(&name) {
+                continue;
+            }
             if depth == 0 && name.eq_ignore_ascii_case("SKILL.md") {
                 continue;
             }
             if let Ok(rel) = p.strip_prefix(root) {
                 out.push(rel.to_string_lossy().replace('\\', "/"));
             }
-        } else if p.is_dir() {
-            collect_supporting_inner(root, &p, depth + 1, out);
         }
     }
+}
+
+/// Validates a relative path inside a skill folder (blocks traversal and root `SKILL.md`).
+pub fn validate_rel_path(rel: &str) -> AppResult<PathBuf> {
+    let normalized = rel.trim().replace('\\', "/");
+    let trimmed = normalized.trim_start_matches("./").trim_matches('/');
+    if trimmed.is_empty() {
+        return Err(AppError::Invalid("file path cannot be empty".into()));
+    }
+    if trimmed.eq_ignore_ascii_case("SKILL.md") {
+        return Err(AppError::Invalid(
+            "SKILL.md is edited as the skill's main instructions".into(),
+        ));
+    }
+    let mut clean = PathBuf::new();
+    for comp in Path::new(trimmed).components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                if s.is_empty() || s.contains(':') || s.contains('\0') {
+                    return Err(AppError::Invalid(format!("invalid path segment: {s}")));
+                }
+                clean.push(seg);
+            }
+            _ => return Err(AppError::Invalid(format!("invalid relative path: {rel}"))),
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err(AppError::Invalid("file path cannot be empty".into()));
+    }
+    Ok(clean)
+}
+
+fn validate_subdir_prefix(dir: Option<&str>) -> AppResult<PathBuf> {
+    let Some(raw) = dir.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(PathBuf::new());
+    };
+    let normalized = raw.replace('\\', "/");
+    let trimmed = normalized.trim_start_matches("./").trim_matches('/');
+    if trimmed.is_empty() {
+        return Ok(PathBuf::new());
+    }
+    let mut clean = PathBuf::new();
+    for comp in Path::new(trimmed).components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                if s.is_empty() || s.contains(':') || s.contains('\0') {
+                    return Err(AppError::Invalid(format!("invalid folder segment: {s}")));
+                }
+                clean.push(seg);
+            }
+            _ => return Err(AppError::Invalid(format!("invalid folder path: {raw}"))),
+        }
+    }
+    Ok(clean)
+}
+
+/// CiraCLI's managed directory for one skill's supporting files.
+pub fn managed_skill_dir(app_dir: &Path, skill_id: &str) -> PathBuf {
+    app_dir.join("managed_skills").join(skill_id)
+}
+
+/// The folder beside an imported `SKILL.md` on disk, if it still exists.
+pub fn source_skill_dir(source_path: &str) -> Option<PathBuf> {
+    let p = Path::new(source_path.trim());
+    if p.is_file() && p.file_name().is_some_and(|f| f.eq_ignore_ascii_case("SKILL.md")) {
+        return p.parent().filter(|d| d.is_dir()).map(Path::to_path_buf);
+    }
+    None
+}
+
+/// Resolves where a skill's supporting files live: managed storage first, then original folder.
+pub fn skill_files_root(app_dir: Option<&Path>, skill: &Skill) -> Option<PathBuf> {
+    if let Some(app) = app_dir {
+        let managed = managed_skill_dir(app, &skill.id);
+        if managed.is_dir() {
+            return Some(managed);
+        }
+    }
+    source_skill_dir(&skill.source_path)
+}
+
+pub fn list_skill_files(app_dir: Option<&Path>, skill: &Skill) -> Vec<String> {
+    skill_files_root(app_dir, skill)
+        .map(|root| collect_supporting_files(&root))
+        .unwrap_or_default()
+}
+
+fn clean_stale_files(root: &Path, kept: &HashSet<String>) {
+    clean_stale_inner(root, root, 0, kept);
+}
+
+fn clean_stale_inner(root: &Path, dir: &Path, depth: usize, kept: &HashSet<String>) {
+    if depth > MAX_SUPPORTING_DEPTH + 1 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.filter_map(Result::ok) {
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if depth == 0 && name.eq_ignore_ascii_case("SKILL.md") {
+            continue;
+        }
+        if p.is_dir() {
+            clean_stale_inner(root, &p, depth + 1, kept);
+            let is_empty = std::fs::read_dir(&p).map(|mut it| it.next().is_none()).unwrap_or(false);
+            if is_empty {
+                let _ = std::fs::remove_dir(&p);
+            }
+        } else if p.is_file() {
+            let rel = p
+                .strip_prefix(root)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            if !kept.contains(&rel) {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+/// Copies all supporting files from `from_dir` to `to_dir`, optionally pruning removed files.
+pub fn copy_supporting_files(from_dir: &Path, to_dir: &Path, clean_stale: bool) -> AppResult<usize> {
+    if let (Ok(a), Ok(b)) = (std::fs::canonicalize(from_dir), std::fs::canonicalize(to_dir))
+        && a == b
+    {
+        return Ok(collect_supporting_files(from_dir).len());
+    }
+    std::fs::create_dir_all(to_dir)?;
+    let files = collect_supporting_files(from_dir);
+    let mut kept = HashSet::new();
+    for rel in &files {
+        let src = from_dir.join(rel);
+        if std::fs::metadata(&src).is_ok_and(|m| m.len() > MAX_SUPPORTING_FILE_BYTES) {
+            continue;
+        }
+        let dst = to_dir.join(rel);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if copy_newer(&src, &dst).is_ok() {
+            kept.insert(rel.clone());
+        }
+    }
+    if clean_stale {
+        clean_stale_files(to_dir, &kept);
+    }
+    Ok(kept.len())
+}
+
+/// Ensures a skill has a managed directory, seeding it from `source_path` once if needed.
+pub fn materialize_managed_dir(app_dir: &Path, skill: &Skill) -> AppResult<PathBuf> {
+    let managed = managed_skill_dir(app_dir, &skill.id);
+    if !managed.is_dir() {
+        std::fs::create_dir_all(&managed)?;
+        if let Some(src_dir) = source_skill_dir(&skill.source_path) {
+            let _ = copy_supporting_files(&src_dir, &managed, false);
+        }
+    }
+    Ok(managed)
+}
+
+/// Copies supporting files from `skill.source_path`'s folder into managed storage.
+pub fn import_supporting_from_source(app_dir: &Path, skill: &Skill) -> AppResult<usize> {
+    let Some(src_dir) = source_skill_dir(&skill.source_path) else {
+        return Ok(0);
+    };
+    let files = collect_supporting_files(&src_dir);
+    let managed = managed_skill_dir(app_dir, &skill.id);
+    if files.is_empty() && !managed.is_dir() {
+        return Ok(0);
+    }
+    copy_supporting_files(&src_dir, &managed, true)
+}
+
+pub fn remove_managed_dir(app_dir: &Path, skill_id: &str) {
+    let managed = managed_skill_dir(app_dir, skill_id);
+    if managed.is_dir() {
+        let _ = std::fs::remove_dir_all(&managed);
+    }
+}
+
+pub fn read_skill_file(app_dir: Option<&Path>, skill: &Skill, rel_path: &str) -> AppResult<SkillFileContent> {
+    let clean = validate_rel_path(rel_path)?;
+    let root = skill_files_root(app_dir, skill)
+        .ok_or_else(|| AppError::NotFound(format!("skill file {rel_path}")))?;
+    let full = root.join(&clean);
+    if !full.is_file() {
+        return Err(AppError::NotFound(format!("skill file {rel_path}")));
+    }
+    let meta = std::fs::metadata(&full)?;
+    let size_bytes = meta.len();
+    let norm_rel = clean.to_string_lossy().replace('\\', "/");
+    if size_bytes > MAX_READABLE_FILE_BYTES {
+        return Ok(SkillFileContent {
+            rel_path: norm_rel,
+            content: String::new(),
+            size_bytes,
+            is_binary: true,
+        });
+    }
+    let bytes = std::fs::read(&full)?;
+    if bytes.contains(&0) {
+        return Ok(SkillFileContent {
+            rel_path: norm_rel,
+            content: String::new(),
+            size_bytes,
+            is_binary: true,
+        });
+    }
+    match String::from_utf8(bytes) {
+        Ok(content) => Ok(SkillFileContent {
+            rel_path: norm_rel,
+            content,
+            size_bytes,
+            is_binary: false,
+        }),
+        Err(_) => Ok(SkillFileContent {
+            rel_path: norm_rel,
+            content: String::new(),
+            size_bytes,
+            is_binary: true,
+        }),
+    }
+}
+
+pub fn write_skill_file(app_dir: &Path, skill: &Skill, rel_path: &str, content: &str) -> AppResult<Vec<String>> {
+    let clean = validate_rel_path(rel_path)?;
+    let managed = materialize_managed_dir(app_dir, skill)?;
+    let full = managed.join(&clean);
+    if let Some(parent) = full.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&full, content)?;
+    Ok(collect_supporting_files(&managed))
+}
+
+fn prune_empty_parents(root: &Path, mut dir: Option<&Path>) {
+    while let Some(d) = dir {
+        if d == root || !d.starts_with(root) {
+            break;
+        }
+        let is_empty = std::fs::read_dir(d).map(|mut it| it.next().is_none()).unwrap_or(false);
+        if is_empty {
+            let _ = std::fs::remove_dir(d);
+            dir = d.parent();
+        } else {
+            break;
+        }
+    }
+}
+
+pub fn delete_skill_file(app_dir: &Path, skill: &Skill, rel_path: &str) -> AppResult<Vec<String>> {
+    let clean = validate_rel_path(rel_path)?;
+    let managed = materialize_managed_dir(app_dir, skill)?;
+    let full = managed.join(&clean);
+    if !full.is_file() {
+        return Err(AppError::NotFound(format!("skill file {rel_path}")));
+    }
+    std::fs::remove_file(&full)?;
+    prune_empty_parents(&managed, full.parent());
+    Ok(collect_supporting_files(&managed))
+}
+
+pub fn import_files_into_skill(
+    app_dir: &Path,
+    skill: &Skill,
+    sources: &[PathBuf],
+    target_dir: Option<&str>,
+) -> AppResult<Vec<String>> {
+    let prefix = validate_subdir_prefix(target_dir)?;
+    let managed = materialize_managed_dir(app_dir, skill)?;
+    let mut imported_any = false;
+
+    for source in sources {
+        if !source.exists() {
+            return Err(AppError::Invalid(format!("path does not exist: {}", source.display())));
+        }
+        let Some(base_name) = source.file_name().map(|n| n.to_string_lossy().to_string()) else {
+            continue;
+        };
+        if source.is_file() {
+            let rel_path = if prefix.as_os_str().is_empty() {
+                base_name.clone()
+            } else {
+                format!("{}/{base_name}", prefix.to_string_lossy().replace('\\', "/"))
+            };
+            let clean = validate_rel_path(&rel_path)?;
+            if std::fs::metadata(source).is_ok_and(|m| m.len() > MAX_SUPPORTING_FILE_BYTES) {
+                return Err(AppError::Invalid(format!("file is too large (>50 MB): {base_name}")));
+            }
+            let dst = managed.join(&clean);
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(source, &dst)?;
+            imported_any = true;
+        } else if source.is_dir() {
+            let files = collect_supporting_files(source);
+            let folder_prefix = if prefix.as_os_str().is_empty() {
+                PathBuf::from(&base_name)
+            } else {
+                prefix.join(&base_name)
+            };
+            for rel in files {
+                let rel_full = format!(
+                    "{}/{rel}",
+                    folder_prefix.to_string_lossy().replace('\\', "/")
+                );
+                let Ok(clean) = validate_rel_path(&rel_full) else { continue };
+                let src = source.join(&rel);
+                if std::fs::metadata(&src).is_ok_and(|m| m.len() > MAX_SUPPORTING_FILE_BYTES) {
+                    continue;
+                }
+                let dst = managed.join(&clean);
+                if let Some(parent) = dst.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                if std::fs::copy(&src, &dst).is_ok() {
+                    imported_any = true;
+                }
+            }
+        }
+    }
+
+    if !imported_any {
+        return Err(AppError::Invalid("no importable files found in selection".into()));
+    }
+    Ok(collect_supporting_files(&managed))
+}
+
+pub fn openable_skill_dir(app_dir: &Path, skill: &Skill) -> AppResult<PathBuf> {
+    if let Some(root) = skill_files_root(Some(app_dir), skill) {
+        return Ok(root);
+    }
+    materialize_managed_dir(app_dir, skill)
 }
 
 fn scan_skills_dir(dir: &Path, source_cli: &str, out: &mut Vec<DiscoveredSkill>) {
@@ -162,8 +537,10 @@ fn scan_skills_recursive(dir: &Path, source_cli: &str, depth: usize, out: &mut V
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
         let fname = entry.file_name().to_string_lossy().to_string();
-        if fname.starts_with('.') || fname == "node_modules" || fname == "references" || fname == "docs" {
-            if !(fname == "docs" && path.join("SKILL.md").is_file()) {
+        if is_ignored_dir(&fname)
+            || matches!(fname.as_str(), "references" | "docs" | "scripts" | "assets")
+        {
+            if !path.join("SKILL.md").is_file() {
                 continue;
             }
         }
@@ -439,10 +816,40 @@ fn copy_newer(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Writes `SKILL.md`, preserving original frontmatter when unedited on disk.
+fn write_skill_entry_md(skill: &Skill, entry: &Path) -> std::io::Result<()> {
+    let source = Path::new(skill.source_path.trim());
+    if source.is_file()
+        && let Ok(raw) = std::fs::read_to_string(source)
+    {
+        let fallback = source
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| skill.name.clone());
+        let (name, desc, body, tags, category, version) = parse_skill_markdown(&raw, &fallback);
+        if name == skill.name
+            && desc == skill.description
+            && body == skill.instructions.trim()
+            && tags == skill.tags
+            && category == skill.category
+            && version == skill.version
+        {
+            return copy_newer(source, entry);
+        }
+    }
+    let rendered = render_skill_markdown(skill);
+    let unchanged = std::fs::read_to_string(entry).is_ok_and(|existing| existing == rendered);
+    if !unchanged {
+        std::fs::write(entry, rendered)?;
+    }
+    Ok(())
+}
+
 /// Lays the skills out as a plugin, `<dir>/skills/<name>/SKILL.md`, which is how
 /// an agent can list them up front and open one only when it uses it. A skill
-/// kept in its own folder is copied with the files beside it.
-pub fn write_skill_plugin(dir: &Path, skills: &[Skill]) -> AppResult<()> {
+/// kept in its own folder is copied with all supporting files beside it.
+pub fn write_skill_plugin(dir: &Path, skills: &[Skill], app_dir: Option<&Path>) -> AppResult<()> {
     let manifest = dir.join(".claude-plugin");
     std::fs::create_dir_all(&manifest)?;
     std::fs::write(
@@ -455,24 +862,12 @@ pub fn write_skill_plugin(dir: &Path, skills: &[Skill]) -> AppResult<()> {
     for (name, skill) in skill_folders(skills) {
         let target = root.join(&name);
         std::fs::create_dir_all(&target)?;
-        let source = Path::new(skill.source_path.trim());
         let entry = target.join("SKILL.md");
-        if source.is_file() {
-            copy_newer(source, &entry)?;
-            if source.file_name().is_some_and(|f| f.eq_ignore_ascii_case("SKILL.md"))
-                && let Some(folder) = source.parent()
-            {
-                for rel in collect_supporting_files(folder) {
-                    let to = target.join(&rel);
-                    if let Some(parent) = to.parent() {
-                        std::fs::create_dir_all(parent)?;
-                    }
-                    // One unreadable reference file must not lose the skill.
-                    let _ = copy_newer(&folder.join(&rel), &to);
-                }
-            }
+        write_skill_entry_md(skill, &entry)?;
+        if let Some(files_root) = skill_files_root(app_dir, skill) {
+            let _ = copy_supporting_files(&files_root, &target, true);
         } else {
-            std::fs::write(&entry, render_skill_markdown(skill))?;
+            clean_stale_files(&target, &HashSet::new());
         }
         kept.insert(name);
     }
@@ -483,6 +878,31 @@ pub fn write_skill_plugin(dir: &Path, skills: &[Skill]) -> AppResult<()> {
         }
     }
     Ok(())
+}
+
+/// Exports one skill as either a single `SKILL.md` file or a complete skill folder.
+pub fn export_skill(app_dir: Option<&Path>, skill: &Skill, path: &Path, as_folder: bool) -> AppResult<PathBuf> {
+    if as_folder || path.is_dir() {
+        let target = if path.is_dir() {
+            path.join(slugify(&skill.name))
+        } else {
+            path.to_path_buf()
+        };
+        std::fs::create_dir_all(&target)?;
+        write_skill_entry_md(skill, &target.join("SKILL.md"))?;
+        if let Some(files_root) = skill_files_root(app_dir, skill) {
+            let _ = copy_supporting_files(&files_root, &target, false);
+        }
+        Ok(target)
+    } else {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        write_skill_entry_md(skill, path)?;
+        Ok(path.to_path_buf())
+    }
 }
 
 /// Each enabled skill with the folder name it gets; equal names are numbered.
@@ -520,15 +940,31 @@ const CATALOG_DESCRIPTION_CHARS: usize = 10_000;
 const MAX_INVOKED_SKILL_CHARS: usize = 12_000;
 
 /// Full instructions for the skills this message asked for by `/name` or `@skill:name`.
-pub fn format_invoked_skills(skills: &[Skill], invoked_custom: &[DiscoveredSkill], explicit_names: &[String]) -> String {
+pub fn format_invoked_skills(
+    skills: &[Skill],
+    invoked_custom: &[DiscoveredSkill],
+    explicit_names: &[String],
+    skills_dir: Option<&Path>,
+) -> String {
     let mut done = HashSet::new();
     let mut blocks = Vec::new();
+    let slug_by_id: HashMap<&str, String> = skill_folders(skills)
+        .into_iter()
+        .map(|(slug, s)| (s.id.as_str(), slug))
+        .collect();
     let library = skills
         .iter()
         .filter(|s| explicit_names.iter().any(|n| n.eq_ignore_ascii_case(&s.name)))
-        .map(|s| (&s.name, &s.description, &s.instructions, &s.source_path));
-    let custom = invoked_custom.iter().map(|d| (&d.name, &d.description, &d.instructions, &d.source_path));
-    for (name, description, instructions, path) in library.chain(custom) {
+        .map(|s| {
+            let folder = skills_dir
+                .and_then(|dir| slug_by_id.get(s.id.as_str()).map(|slug| dir.join("skills").join(slug)))
+                .map(|p| p.to_string_lossy().replace('\\', "/"));
+            (&s.name, &s.description, &s.instructions, &s.source_path, folder)
+        });
+    let custom = invoked_custom
+        .iter()
+        .map(|d| (&d.name, &d.description, &d.instructions, &d.source_path, None));
+    for (name, description, instructions, path, folder) in library.chain(custom) {
         let body = instructions.trim();
         if body.is_empty() || !done.insert(name.to_ascii_lowercase()) {
             continue;
@@ -537,7 +973,9 @@ pub fn format_invoked_skills(skills: &[Skill], invoked_custom: &[DiscoveredSkill
         if !description.trim().is_empty() {
             header.push_str(&format!(" — {}", description.trim()));
         }
-        if !path.trim().is_empty() {
+        if let Some(folder) = folder {
+            header.push_str(&format!("\n(Folder: {folder})"));
+        } else if !path.trim().is_empty() {
             header.push_str(&format!("\n(File: {})", path.trim()));
         }
         let clipped: String = body.chars().take(MAX_INVOKED_SKILL_CHARS).collect();
@@ -607,6 +1045,7 @@ pub fn preview_sync_to_clis(
     scope: &str,
     project_root: Option<&Path>,
     targets: &[String],
+    app_dir: Option<&Path>,
 ) -> AppResult<Vec<SkillSyncPreviewItem>> {
     let base: PathBuf = match scope {
         "project" => project_root
@@ -626,22 +1065,28 @@ pub fn preview_sync_to_clis(
             .iter()
             .filter(|s| dir.join(slugify(&s.name)).join("SKILL.md").exists())
             .count();
+        let supporting_file_count = matched
+            .iter()
+            .map(|s| list_skill_files(app_dir, s).len())
+            .sum();
         out.push(SkillSyncPreviewItem {
             target: target.clone(),
             path: dir.to_string_lossy().to_string(),
             skill_names: matched.iter().map(|s| s.name.clone()).collect(),
             existing_count,
+            supporting_file_count,
         });
     }
     Ok(out)
 }
 
-/// Exports enabled skills as standard `SKILL.md` files to each selected CLI's skill directory.
+/// Exports enabled skills as standard `SKILL.md` folders (including supporting files) to each selected CLI's skill directory.
 pub fn sync_to_clis(
     skills: &[Skill],
     scope: &str,
     project_root: Option<&Path>,
     targets: &[String],
+    app_dir: Option<&Path>,
 ) -> AppResult<Vec<SkillSyncReportItem>> {
     let base: PathBuf = match scope {
         "project" => project_root
@@ -659,15 +1104,20 @@ pub fn sync_to_clis(
             .filter(|s| s.enabled && s.targets.iter().any(|t| t == target))
             .collect();
         std::fs::create_dir_all(&dir)?;
+        let mut supporting_file_count = 0;
         for s in &matched {
             let skill_dir = dir.join(slugify(&s.name));
             std::fs::create_dir_all(&skill_dir)?;
-            std::fs::write(skill_dir.join("SKILL.md"), render_skill_markdown(s))?;
+            write_skill_entry_md(s, &skill_dir.join("SKILL.md"))?;
+            if let Some(files_root) = skill_files_root(app_dir, s) {
+                supporting_file_count += copy_supporting_files(&files_root, &skill_dir, false).unwrap_or(0);
+            }
         }
         report.push(SkillSyncReportItem {
             target: target.clone(),
             path: dir.to_string_lossy().to_string(),
             skill_count: matched.len(),
+            supporting_file_count,
         });
     }
     Ok(report)
@@ -727,6 +1177,7 @@ mod tests {
                 source_path: format!("C:/skills/skill-{i}/SKILL.md"),
                 enabled: true,
                 targets: vec!["agy".into()],
+                supporting_files: vec![],
                 created_at: String::new(),
                 updated_at: String::new(),
             })
@@ -739,8 +1190,9 @@ mod tests {
         assert!(!catalog.contains("Long instruction body"));
         assert!(catalog.chars().count() < 12_000, "catalog too large: {}", catalog.chars().count());
 
-        let invoked = format_invoked_skills(&skills, &[], &["skill-42".into()]);
+        let invoked = format_invoked_skills(&skills, &[], &["skill-42".into()], Some(dir));
         assert!(invoked.contains("### Invoked Skill: skill-42"));
+        assert!(invoked.contains("(Folder: C:/plugin/skills/skill-42)"));
         assert!(invoked.contains("Long instruction body"));
     }
 
@@ -765,19 +1217,143 @@ mod tests {
             source_path: source.join("SKILL.md").to_string_lossy().to_string(),
             enabled: true,
             targets: vec![],
+            supporting_files: vec![],
             created_at: String::new(),
             updated_at: String::new(),
         };
         let out = tmp.join("plugin");
-        write_skill_plugin(&out, std::slice::from_ref(&skill)).unwrap();
+        write_skill_plugin(&out, std::slice::from_ref(&skill), None).unwrap();
         assert!(out.join(".claude-plugin/plugin.json").is_file());
         assert!(out.join("skills/my-skill/references/guide.md").is_file());
 
         skill.enabled = false;
-        write_skill_plugin(&out, std::slice::from_ref(&skill)).unwrap();
+        write_skill_plugin(&out, std::slice::from_ref(&skill), None).unwrap();
         assert!(!out.join("skills/my-skill").exists());
         // Only the copy goes, never the user's own files.
         assert!(source.join("references/guide.md").is_file());
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn collects_more_than_24_nested_supporting_files_and_skips_junk() {
+        let tmp = std::env::temp_dir().join(format!("ciracli-deep-skill-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(tmp.join("example/a/b/c")).unwrap();
+        std::fs::create_dir_all(tmp.join("references")).unwrap();
+        std::fs::create_dir_all(tmp.join("scripts/__pycache__")).unwrap();
+        std::fs::create_dir_all(tmp.join(".git")).unwrap();
+        std::fs::write(tmp.join("SKILL.md"), "---\nname: deep-skill\n---\nBody").unwrap();
+        for i in 0..30 {
+            std::fs::write(tmp.join(format!("example/file_{i:02}.py")), "print(1)").unwrap();
+        }
+        std::fs::write(tmp.join("example/a/b/c/deep.py"), "x = 1").unwrap();
+        std::fs::write(tmp.join("references/sculpting.md"), "# Sculpting").unwrap();
+        std::fs::write(tmp.join("scripts/stage.py"), "pass").unwrap();
+        std::fs::write(tmp.join("scripts/__pycache__/stage.cpython-312.pyc"), [0u8, 1, 2]).unwrap();
+        std::fs::write(tmp.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
+
+        let files = collect_supporting_files(&tmp);
+        assert_eq!(files.len(), 33);
+        assert!(files.contains(&"example/a/b/c/deep.py".to_string()));
+        assert!(files.contains(&"references/sculpting.md".to_string()));
+        assert!(files.contains(&"scripts/stage.py".to_string()));
+        assert!(!files.iter().any(|f| f.contains("__pycache__") || f.contains(".git")));
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn managed_skill_files_crud_plugin_sync_and_folder_export() {
+        let tmp = std::env::temp_dir().join(format!("ciracli-managed-{}", uuid::Uuid::new_v4()));
+        let app_dir = tmp.join("app_data");
+        let source = tmp.join("source_skill");
+        std::fs::create_dir_all(source.join("references")).unwrap();
+        std::fs::create_dir_all(source.join("scripts")).unwrap();
+        std::fs::write(source.join("SKILL.md"), "---\nname: weapon-kit\ndescription: Weapons\n---\nOriginal body").unwrap();
+        std::fs::write(source.join("references/quality.md"), "# Quality bar").unwrap();
+        std::fs::write(source.join("scripts/build.py"), "print('hi')").unwrap();
+
+        let mut skill = Skill {
+            id: "skill-1".into(),
+            name: "weapon-kit".into(),
+            description: "Weapons".into(),
+            instructions: "Original body".into(),
+            tags: vec![],
+            category: "general".into(),
+            version: "1.0.0".into(),
+            scope: "global".into(),
+            project_id: None,
+            source_cli: "custom".into(),
+            source_path: source.join("SKILL.md").to_string_lossy().to_string(),
+            enabled: true,
+            targets: vec!["claude_code".into()],
+            supporting_files: vec![],
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+
+        // Import copies into managed_skills/<id> so deleting source does not lose files.
+        let count = import_supporting_from_source(&app_dir, &skill).unwrap();
+        assert_eq!(count, 2);
+        std::fs::remove_dir_all(&source).unwrap();
+
+        let listed = list_skill_files(Some(&app_dir), &skill);
+        assert_eq!(listed, vec!["references/quality.md", "scripts/build.py"]);
+
+        // Read, write, path validation, and delete.
+        let read = read_skill_file(Some(&app_dir), &skill, "references/quality.md").unwrap();
+        assert_eq!(read.content, "# Quality bar");
+        assert!(!read.is_binary);
+        assert!(validate_rel_path("../escape.md").is_err());
+        assert!(validate_rel_path("SKILL.md").is_err());
+
+        let after_add = write_skill_file(&app_dir, &skill, "references/notes.md", "Extra notes").unwrap();
+        assert_eq!(after_add.len(), 3);
+
+        // Plugin write copies all managed files and reflects edited SKILL.md instructions.
+        skill.instructions = "Edited instructions".into();
+        let plugin_dir = tmp.join("plugin");
+        write_skill_plugin(&plugin_dir, std::slice::from_ref(&skill), Some(&app_dir)).unwrap();
+        assert!(plugin_dir.join("skills/weapon-kit/references/notes.md").is_file());
+        let plugin_md = std::fs::read_to_string(plugin_dir.join("skills/weapon-kit/SKILL.md")).unwrap();
+        assert!(plugin_md.contains("Edited instructions"));
+
+        // Deleting a supporting file also cleans stale copies in plugin dir on next write.
+        let after_del = delete_skill_file(&app_dir, &skill, "scripts/build.py").unwrap();
+        assert_eq!(after_del, vec!["references/notes.md", "references/quality.md"]);
+        write_skill_plugin(&plugin_dir, std::slice::from_ref(&skill), Some(&app_dir)).unwrap();
+        assert!(!plugin_dir.join("skills/weapon-kit/scripts/build.py").exists());
+
+        // sync_to_clis copies SKILL.md AND supporting files into project CLI folder.
+        let project = tmp.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let rep = sync_to_clis(
+            std::slice::from_ref(&skill),
+            "project",
+            Some(&project),
+            &["claude_code".into()],
+            Some(&app_dir),
+        )
+        .unwrap();
+        assert_eq!(rep.len(), 1);
+        assert_eq!(rep[0].supporting_file_count, 2);
+        assert!(project.join(".claude/skills/weapon-kit/SKILL.md").is_file());
+        assert!(project.join(".claude/skills/weapon-kit/references/quality.md").is_file());
+        assert!(project.join(".claude/skills/weapon-kit/references/notes.md").is_file());
+
+        // Folder export writes a full self-contained folder.
+        let export_root = tmp.join("exported");
+        std::fs::create_dir_all(&export_root).unwrap();
+        let written = export_skill(Some(&app_dir), &skill, &export_root, true).unwrap();
+        assert_eq!(written, export_root.join("weapon-kit"));
+        assert!(written.join("SKILL.md").is_file());
+        assert!(written.join("references/quality.md").is_file());
+
+        // Import extra folder into existing skill.
+        let extra = tmp.join("extra_assets");
+        std::fs::create_dir_all(extra.join("nested")).unwrap();
+        std::fs::write(extra.join("nested/spec.json"), "{}").unwrap();
+        let after_import = import_files_into_skill(&app_dir, &skill, &[extra], None).unwrap();
+        assert!(after_import.contains(&"extra_assets/nested/spec.json".to_string()));
+
         std::fs::remove_dir_all(tmp).unwrap();
     }
 }

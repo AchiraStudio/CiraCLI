@@ -348,8 +348,16 @@ export interface Skill {
   sourcePath: string;
   enabled: boolean;
   targets: string[];
+  supportingFiles: string[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface SkillFileContent {
+  relPath: string;
+  content: string;
+  sizeBytes: number;
+  isBinary: boolean;
 }
 
 export interface SkillUpsertInput {
@@ -394,6 +402,7 @@ export interface SkillSyncReportItem {
   target: string;
   path: string;
   skillCount: number;
+  supportingFileCount: number;
 }
 
 export interface SkillSyncPreviewItem {
@@ -401,6 +410,7 @@ export interface SkillSyncPreviewItem {
   path: string;
   skillNames: string[];
   existingCount: number;
+  supportingFileCount: number;
 }
 
 export interface ModelOption {
@@ -645,6 +655,16 @@ export const api = {
     invoke<SkillSyncPreviewItem[]>("skill_sync_preview", { scope, projectId, targets }),
   skillSyncToClis: (scope: "project" | "global", projectId: string | null, targets: string[]) =>
     invoke<SkillSyncReportItem[]>("skill_sync_to_clis", { scope, projectId, targets }),
+  skillFileRead: (id: string, relPath: string) =>
+    invoke<SkillFileContent>("skill_file_read", { id, relPath }),
+  skillFileWrite: (id: string, relPath: string, content: string) =>
+    invoke<Skill>("skill_file_write", { id, relPath, content }),
+  skillFileDelete: (id: string, relPath: string) =>
+    invoke<Skill>("skill_file_delete", { id, relPath }),
+  skillFilesImport: (id: string, paths: string[], targetDir?: string | null) =>
+    invoke<Skill>("skill_files_import", { id, paths, targetDir: targetDir ?? null }),
+  skillRefreshSource: (id: string) => invoke<Skill>("skill_refresh_source", { id }),
+  skillOpenFolder: (id: string) => invoke<void>("skill_open_folder", { id }),
 
   providerDetect: (refresh = false) => invoke<ProviderStatus[]>("provider_detect", { refresh }),
   ciracodeStatus: () => invoke<CiraCodeStatus>("ciracode_status"),

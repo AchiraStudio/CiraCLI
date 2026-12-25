@@ -317,6 +317,7 @@ interface State {
   addSkillDir: (path: string, label?: string, scope?: "global" | "project") => Promise<void>;
   removeSkillDir: (id: string) => Promise<void>;
   syncSkillsToClis: (scope: "project" | "global", targets: string[]) => Promise<void>;
+  replaceSkill: (skill: Skill, notice?: string) => void;
 }
 
 let listening = false;
@@ -1747,7 +1748,9 @@ export const useStore = create<State>((set, get) => {
       guard(async () => {
         const imported = await api.skillImport(items, scope, scope === "project" ? get().selectedProjectId : null);
         await get().refreshSkills();
-        set({ notice: `Imported ${imported.length} skill(s) into Unified Skills.` });
+        const extraFiles = imported.reduce((sum, s) => sum + (s.supportingFiles?.length ?? 0), 0);
+        const suffix = extraFiles > 0 ? ` (with ${extraFiles} supporting file(s))` : "";
+        set({ notice: `Imported ${imported.length} skill(s)${suffix} into Unified Skills.` });
       }),
 
     importSkillFromPath: (path, scope = "global") =>
@@ -1758,7 +1761,9 @@ export const useStore = create<State>((set, get) => {
           scope === "project" ? get().selectedProjectId : null,
         );
         await get().refreshSkills();
-        set({ notice: `Imported ${imported.length} custom skill(s) from disk.` });
+        const extraFiles = imported.reduce((sum, s) => sum + (s.supportingFiles?.length ?? 0), 0);
+        const suffix = extraFiles > 0 ? ` and ${extraFiles} supporting file(s)` : "";
+        set({ notice: `Imported ${imported.length} custom skill(s)${suffix} from disk.` });
       }),
 
     addSkillDir: (path, label, scope = "global") =>
@@ -1782,10 +1787,19 @@ export const useStore = create<State>((set, get) => {
     syncSkillsToClis: (scope, targets) =>
       guard(async () => {
         const report = await api.skillSyncToClis(scope, get().selectedProjectId, targets);
+        const files = report.reduce((sum, r) => sum + (r.supportingFileCount ?? 0), 0);
+        const suffix = files > 0 ? ` (${files} supporting file(s) copied)` : "";
         set({
-          notice: `Exported Unified Skills to ${report.length} ${scope} CLI folder(s).`,
+          notice: `Exported Unified Skills to ${report.length} ${scope} CLI folder(s)${suffix}.`,
         });
       }),
+
+    replaceSkill: (skill, notice) => {
+      set((state) => ({
+        skills: state.skills.map((s) => (s.id === skill.id ? skill : s)),
+        ...(notice ? { notice } : {}),
+      }));
+    },
   };
 });
 

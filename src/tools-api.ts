@@ -168,7 +168,8 @@ export const tools = {
   customList: () => invoke<CustomCli[]>("custom_cli_list"),
   customSave: (input: CustomCli) => invoke<CustomCli[]>("custom_cli_save", { input }),
   customRemove: (id: string) => invoke<CustomCli[]>("custom_cli_remove", { id }),
-  skillExport: (id: string, path: string) => invoke<void>("skill_export", { id, path }),
+  skillExport: (id: string, path: string, asFolder = false) =>
+    invoke<string>("skill_export", { id, path, asFolder }),
   skillPreview: (id: string, provider: string, projectId: string | null) =>
     invoke<{ delivery: string; text: string }>("skill_preview", { id, provider, projectId }),
 };
