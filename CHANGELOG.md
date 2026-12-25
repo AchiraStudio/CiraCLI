@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2 - 2026-12-25
+
+### New
+
+- **Send later.** The clock button beside the message box sends a message at the date and time you pick. Scheduled messages are listed above the box, where you can edit them, send them now or delete them.
+- CiraCLI has to be open to send them. One whose time passes while it is closed or the computer is asleep is marked **Missed** and waits for you.
+
 ## 0.2.1 - 2026-12-25
 
 ### New
