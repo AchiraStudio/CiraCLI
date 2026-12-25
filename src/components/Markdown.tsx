@@ -9,7 +9,7 @@ import { AnimatePresence } from "motion/react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Check, ChevronDown, ChevronUp, Copy, Image as ImageIcon, Maximize2 } from "lucide-react";
 import type { Attachment } from "../api";
-import { ImageLightbox, useImagePreview } from "./AttachmentStrip";
+import { ImageLightbox, useImagePreview, useOpenPicture } from "./AttachmentStrip";
 
 const COLLAPSE_THRESHOLD = 18;
 
@@ -113,7 +113,7 @@ function InlineImage({
 
   if (resolved) {
     return (
-      <span className="md-img-wrap">
+      <span className="md-img-wrap" data-ctx-file={matched?.path}>
         <button
           type="button"
           className="md-img-btn"
@@ -149,6 +149,8 @@ export default memo(function Markdown({
     att: { name: string; path?: string; size?: number };
     src: string;
   } | null>(null);
+  // Inside a reply the picture opens in that reply's gallery.
+  const openInGallery = useOpenPicture();
 
   return (
     <div className="md">
@@ -181,7 +183,9 @@ export default memo(function Markdown({
               alt={alt}
               src={src}
               attachments={attachments}
-              onOpen={(att, dataUrl) => setLightbox({ att, src: dataUrl })}
+              onOpen={(att, dataUrl) =>
+                openInGallery ? openInGallery(att, dataUrl) : setLightbox({ att, src: dataUrl })
+              }
             />
           ),
         }}

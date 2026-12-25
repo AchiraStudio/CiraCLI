@@ -105,6 +105,19 @@ export interface QueuedMessage {
   createdAt: number;
 }
 
+const QUEUE_KEY = "ciracli.queues";
+
+/** Messages still waiting when the window was last closed or reloaded. */
+function readQueues(): Record<string, QueuedMessage[]> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(QUEUE_KEY) ?? "{}") as Record<string, QueuedMessage[]>;
+    return Object.fromEntries(Object.entries(saved).filter(([, q]) => Array.isArray(q) && q.length > 0));
+  } catch {
+    return {};
+  }
+}
+const savedQueues = readQueues();
+
 const CONTEXT_KEY = "ciracli.context";
 const GENERAL = "general";
 
@@ -467,6 +480,34 @@ export const useStore = create<State>((set, get) => {
     }
   };
 
+  /** Streamed text waiting to be drawn, by conversation. */
+  const pendingText = new Map<string, string>();
+
+  /** Fills in what a run had already shown before this window started following it. */
+  const catchUp = async (id: string) => {
+    const live = await api.agentRunLive(id).catch(() => null);
+    if (!live) return;
+    // The snapshot already holds any text still waiting to be drawn.
+    pendingText.delete(id);
+    set((s) => {
+      const run = s.activeRuns[id];
+      if (!run?.external) return s;
+      const running = [...live.parts].reverse().find((p) => p.type === "step" && !p.done);
+      return {
+        activeRuns: {
+          ...s.activeRuns,
+          [id]: {
+            ...run,
+            streamingParts: live.parts,
+            streamingAttachments: live.attachments,
+            streamingActivity: running?.type === "step" ? running.title : null,
+            usage: live.usage ?? run.usage,
+          },
+        },
+      };
+    });
+  };
+
   /** Mirrors a run this window did not send, so it streams here as well. */
   const followRun = (run: AgentRun) => {
     const id = run.conversationId;
@@ -477,13 +518,14 @@ export const useStore = create<State>((set, get) => {
         conversationId: id,
         provider: run.provider,
         model: run.model,
-        startedAt: Date.now(),
+        startedAt: Date.parse(run.startedAt) || Date.now(),
         streamingParts: [],
         streamingActivity: null,
         streamingAttachments: [],
         external: true,
       };
       set((s) => ({ activeRuns: { ...s.activeRuns, [id]: mirrored } }));
+      void catchUp(id);
       void reloadChat(id);
     } else if (!going && live?.external) {
       set((s) => {
@@ -624,8 +666,9 @@ export const useStore = create<State>((set, get) => {
     activeModel: "",
     chatMode: "chat",
     activeRuns: {},
-    messageQueues: {},
-    pausedQueues: {},
+    messageQueues: savedQueues,
+    // Restored messages wait for the user: opening the app never starts an agent.
+    pausedQueues: Object.fromEntries(Object.keys(savedQueues).map((id) => [id, true])),
     agentRuns: [],
     palette: null,
     mcpServers: [],
@@ -845,7 +888,6 @@ export const useStore = create<State>((set, get) => {
       guard(async () => {
         if (!listening) {
           listening = true;
-          const pendingText = new Map<string, string>();
           let flushQueued = false;
           const flush = () => {
             flushQueued = false;
@@ -1028,6 +1070,8 @@ export const useStore = create<State>((set, get) => {
           // Opening a chat shows it; stay on the view that was left.
           set({ centerView: view });
         }
+        // A reload leaves agents running: pick them up again.
+        await get().resync();
       }).finally(() => {
         set({ bootstrapping: false });
         if (isRemote || following) return;
@@ -1210,6 +1254,7 @@ export const useStore = create<State>((set, get) => {
     deleteConversation: (id) =>
       guard(async () => {
         await api.conversationDelete(id);
+        get().clearQueuedMessages(id);
         const { selectedProjectId, selectedConversationId } = get();
         if (selectedConversationId === id) {
           set({ selectedConversationId: null });
@@ -1659,4 +1704,8 @@ export const useStore = create<State>((set, get) => {
         });
       }),
   };
+});
+
+useStore.subscribe((s, previous) => {
+  if (s.messageQueues !== previous.messageQueues) remember(QUEUE_KEY, JSON.stringify(s.messageQueues));
 });

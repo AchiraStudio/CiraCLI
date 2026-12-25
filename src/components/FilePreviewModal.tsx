@@ -127,7 +127,7 @@ function Body({
         </div>
       </div>
       {file.image ? (
-        <div className="file-image">
+        <div className="file-image" data-ctx-rel={file.relPath}>
           <img src={file.image} alt={file.relPath} />
         </div>
       ) : draft !== null ? (

@@ -33,7 +33,7 @@ import {
 import { usePick } from "../store";
 import { providerLabel } from "../labels";
 import { rise, softSpring, spring } from "../ui/motion";
-import AttachmentStrip from "./AttachmentStrip";
+import AttachmentStrip, { ResponseGallery } from "./AttachmentStrip";
 import Composer from "./Composer";
 import QueuedMessages from "./QueuedMessages";
 import Markdown from "./Markdown";
@@ -160,7 +160,11 @@ const Message = memo(function Message({
   if (mine) {
     return (
       <motion.article className="msg user" {...rise} aria-label="You">
-        {attachments.length > 0 && <AttachmentStrip attachments={attachments} />}
+        {attachments.length > 0 && (
+          <ResponseGallery images={attachments}>
+            <AttachmentStrip attachments={attachments} />
+          </ResponseGallery>
+        )}
         {message.content && <div className="msg-body">{message.content}</div>}
         <div className="msg-tools">
           <span>{ago(message.createdAt)}</span>
@@ -179,14 +183,16 @@ const Message = memo(function Message({
   const rest = unplacedFiles(parts, attachments, message.content);
   return (
     <motion.article className="msg assistant" {...rise} aria-label={providerLabel(message.provider)}>
-      {parts.length > 0 ? (
-        <Timeline parts={parts} attachments={attachments} onViewChanges={onViewChanges} />
-      ) : (
-        <div className="msg-body">
-          <Markdown text={message.content} attachments={message.attachments} />
-        </div>
-      )}
-      <AttachmentStrip attachments={rest} gallery />
+      <ResponseGallery images={attachments}>
+        {parts.length > 0 ? (
+          <Timeline parts={parts} attachments={attachments} onViewChanges={onViewChanges} />
+        ) : (
+          <div className="msg-body">
+            <Markdown text={message.content} attachments={message.attachments} />
+          </div>
+        )}
+        <AttachmentStrip attachments={rest} gallery />
+      </ResponseGallery>
       <div className="msg-tools">
         <CopyAction text={message.content} />
         {fork}
@@ -354,15 +360,17 @@ function Working({
   const status = activity === "thinking" ? "thinking" : activity ? activity : "working";
   return (
     <motion.article className="msg assistant" {...rise} aria-label={providerLabel(provider)}>
-      <Timeline parts={parts} attachments={attachments} live />
-      <AttachmentStrip
-        attachments={unplacedFiles(
-          parts,
-          attachments,
-          parts.map((p) => (p.type === "text" ? p.text : "")).join(""),
-        )}
-        gallery
-      />
+      <ResponseGallery images={attachments}>
+        <Timeline parts={parts} attachments={attachments} live />
+        <AttachmentStrip
+          attachments={unplacedFiles(
+            parts,
+            attachments,
+            parts.map((p) => (p.type === "text" ? p.text : "")).join(""),
+          )}
+          gallery
+        />
+      </ResponseGallery>
       <div className="working-line">
         <span className="typing" aria-hidden="true">
           <i />

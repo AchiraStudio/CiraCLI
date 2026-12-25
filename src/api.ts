@@ -92,6 +92,13 @@ export interface AgentRun {
   errorMessage: string;
 }
 
+/** What a run has shown so far. */
+export interface LiveSnapshot {
+  parts: Part[];
+  attachments: Attachment[];
+  usage: Usage | null;
+}
+
 export interface Conversation {
   id: string;
   projectId: string | null;
@@ -659,6 +666,8 @@ export const api = {
   }) => invoke<PromptTurnResult>("agent_send_prompt", params),
   agentRunList: (projectId: string | null, limit?: number) =>
     invoke<AgentRun[]>("agent_run_list", { projectId, limit }),
+  agentRunLive: (conversationId: string) =>
+    invoke<LiveSnapshot | null>("agent_run_live", { conversationId }),
   agentRunCancel: (conversationId: string) =>
     invoke<boolean>("agent_run_cancel", { conversationId }),
 
@@ -668,6 +677,8 @@ export const api = {
   attachmentCapture: () => invoke<Attachment | null>("attachment_capture"),
   attachmentPreview: (path: string) => invoke<string>("attachment_preview", { path }),
   attachmentOpen: (path: string) => invoke<void>("attachment_open", { path }),
+  attachmentCopy: (path: string) => invoke<void>("attachment_copy", { path }),
+  projectCopyFile: (id: string, rel: string) => invoke<void>("project_copy_file", { id, rel }),
 
   terminalOpen: (projectId: string | null, cols: number, rows: number, cwd?: string) =>
     invoke<TerminalInfo>("terminal_open", { projectId, cwd: cwd ?? null, cols, rows }),

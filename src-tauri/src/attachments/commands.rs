@@ -71,3 +71,15 @@ pub async fn attachment_open(app: AppHandle, path: String) -> AppResult<()> {
     };
     result.map_err(|e| AppError::Internal(e.to_string()))
 }
+
+/// Puts the file itself on the clipboard, so it can be pasted into Explorer,
+/// a mail or another chat.
+#[tauri::command]
+pub async fn attachment_copy(app: AppHandle, path: String) -> AppResult<()> {
+    let root = root(&app)?;
+    blocking(move || {
+        service::inside(&root, &path)?;
+        service::copy_to_clipboard(Path::new(&path))
+    })
+    .await
+}

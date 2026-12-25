@@ -497,6 +497,21 @@ pub async fn project_full_path(db: State<'_, Db>, id: String, rel: String) -> Ap
     Ok(root.join(relative(&rel)?).to_string_lossy().replace('/', std::path::MAIN_SEPARATOR_STR))
 }
 
+/// Puts a project file or folder on the clipboard.
+#[tauri::command]
+pub async fn project_copy_file(db: State<'_, Db>, id: String, rel: String) -> AppResult<()> {
+    let root = root_of(&db, &id)?;
+    let full = root.join(relative(&rel)?);
+    if !std::fs::canonicalize(&full)?.starts_with(std::fs::canonicalize(&root)?) {
+        return Err(AppError::Invalid("path must be inside the project".into()));
+    }
+    // Explorer expects backslashes, and not the `\\?\` form canonicalize returns.
+    let full = PathBuf::from(full.to_string_lossy().replace('/', std::path::MAIN_SEPARATOR_STR));
+    tauri::async_runtime::spawn_blocking(move || crate::attachments::service::copy_to_clipboard(&full))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
+}
+
 /// An image in the project as a data URL.
 #[tauri::command]
 pub async fn project_image(db: State<'_, Db>, id: String, rel: String) -> AppResult<String> {

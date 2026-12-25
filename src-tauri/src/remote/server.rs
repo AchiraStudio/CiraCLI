@@ -71,6 +71,7 @@ const ALLOWED: &[&str] = &[
     "activity_list",
     "agent_send_prompt",
     "agent_run_list",
+    "agent_run_live",
     "agent_run_cancel",
 ];
 

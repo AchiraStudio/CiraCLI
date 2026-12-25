@@ -1124,13 +1124,39 @@ kbd {
 }
 .code-expand-bar:hover { background: var(--surface-hover); }
 
-.media-gallery {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
+.media-row {
+  position: relative;
   margin-top: 4px;
   max-width: 88%;
 }
+.media-gallery {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+}
+.media-gallery > .media-card { flex: none; scroll-snap-align: start; }
+.gallery-arrow {
+  position: absolute;
+  top: 50%;
+  z-index: 1;
+  translate: 0 -50%;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: var(--shadow-composer);
+  cursor: pointer;
+}
+.gallery-arrow:hover { background: var(--surface); }
+.gallery-arrow.left { left: 8px; }
+.gallery-arrow.right { right: 8px; }
 .media-card {
   display: flex;
   flex-direction: column;
@@ -1863,6 +1889,8 @@ div.hub-page.empty-state { align-items: center; justify-content: center; }
   gap: 4px;
 }
 .lightbox-body {
+  position: relative;
+  min-width: min(420px, 86vw);
   padding: 12px;
   overflow: auto;
   display: grid;

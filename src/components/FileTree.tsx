@@ -24,6 +24,8 @@ function Node({
       <button
         type="button"
         className="tree-row"
+        data-ctx-project={projectId}
+        data-ctx-rel={entry.relPath}
         aria-expanded={entry.isDir ? open : undefined}
         onClick={() => {
           if (entry.isDir) setOpen((o) => !o);

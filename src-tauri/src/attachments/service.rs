@@ -186,6 +186,11 @@ pub fn download(root: &Path, url: &str) -> AppResult<Attachment> {
     store_bytes(root, &name, &bytes)
 }
 
+pub fn copy_to_clipboard(path: &Path) -> AppResult<()> {
+    let failed = |e: arboard::Error| AppError::Internal(format!("Clipboard unavailable: {e}"));
+    arboard::Clipboard::new().map_err(failed)?.set().file_list(&[path]).map_err(failed)
+}
+
 /// Opens the Windows snipping overlay and waits for the snip to reach the clipboard.
 /// Returns `None` if nothing new arrives in time.
 pub fn capture_region(root: &Path) -> AppResult<Option<Attachment>> {

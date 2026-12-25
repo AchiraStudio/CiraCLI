@@ -153,6 +153,18 @@ struct RunHandle {
     pid: Mutex<Option<u32>>,
     cancelled: AtomicBool,
     timed_out: AtomicBool,
+    live: Mutex<LiveSnapshot>,
+}
+
+/// What a run has shown so far, for a window that was reloaded part way. It is
+/// updated under the same lock the matching events are sent under, so the two
+/// cannot disagree.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSnapshot {
+    parts: Vec<Part>,
+    attachments: Vec<Attachment>,
+    usage: Option<Usage>,
 }
 
 #[derive(Clone, Serialize)]
@@ -214,6 +226,16 @@ pub async fn agent_run_list(
     limit: Option<usize>,
 ) -> AppResult<Vec<AgentRun>> {
     runs_repo::list(&db.0.lock().unwrap(), project_id.as_deref(), limit.unwrap_or(25))
+}
+
+/// `None` once the run is over.
+#[tauri::command]
+pub async fn agent_run_live(
+    runs: State<'_, ActiveRuns>,
+    conversation_id: String,
+) -> AppResult<Option<LiveSnapshot>> {
+    let handle = runs.runs.lock().unwrap().get(&conversation_id).cloned();
+    Ok(handle.map(|h| h.live.lock().unwrap().clone()))
 }
 
 #[tauri::command]
@@ -681,6 +703,7 @@ pub async fn execute_prompt(
         pid: Mutex::new(None),
         cancelled: AtomicBool::new(false),
         timed_out: AtomicBool::new(false),
+        live: Mutex::new(LiveSnapshot::default()),
     });
     runs.runs
         .lock()
@@ -786,10 +809,14 @@ pub async fn execute_prompt(
                     title: "Compacting earlier messages to save context".into(),
                     ..Default::default()
                 };
-                let _ = app.emit(
-                    "agent:activity",
-                    AgentActivityEvent { conversation_id: &conversation_id, step: &compacting },
-                );
+                {
+                    let mut live = run_handle.live.lock().unwrap();
+                    live.parts = vec![Part::Step(compacting.clone())];
+                    let _ = app.emit(
+                        "agent:activity",
+                        AgentActivityEvent { conversation_id: &conversation_id, step: &compacting },
+                    );
+                }
                 let job = CompactJob {
                     custom_args: custom_args.clone(),
                     provider: provider.clone(),
@@ -805,6 +832,7 @@ pub async fn execute_prompt(
                     (summary, summary_upto) = (next, upto);
                 }
                 compacting.done = true;
+                run_handle.live.lock().unwrap().parts = vec![Part::Step(compacting.clone())];
                 let _ = app.emit(
                     "agent:activity",
                     AgentActivityEvent { conversation_id: &conversation_id, step: &compacting },
@@ -1046,6 +1074,10 @@ pub async fn execute_prompt(
                             }
                             None => Vec::new(),
                         };
+                        let mut live = rh.live.lock().unwrap();
+                        if !events.is_empty() {
+                            live.parts.clone_from(&state.timeline.parts);
+                        }
                         for ev in events {
                             match ev {
                                 StreamEvent::Text(chunk) => {
@@ -1083,9 +1115,11 @@ pub async fn execute_prompt(
                                     "agent:usage",
                                     AgentUsageEvent { conversation_id: &conv_id, usage: &usage },
                                 );
+                                live.usage = Some(usage.clone());
                                 shown_usage = Some(usage);
                             }
                         }
+                        drop(live);
                         // Stream newly produced inline images or media files live as the agent works.
                         if let Some(ref ob) = outbox {
                             while saved_inline < state.inline_images.len() {
@@ -1099,6 +1133,8 @@ pub async fn execute_prompt(
                                         kind: attachments::service::kind_of(name).into(),
                                         size: bytes.len() as u64,
                                     };
+                                    let mut live = rh.live.lock().unwrap();
+                                    live.attachments.push(att.clone());
                                     let _ = app_clone.emit(
                                         "agent:media",
                                         AgentMediaEvent {
@@ -1151,6 +1187,8 @@ pub async fn execute_prompt(
                                             kind: attachments::service::kind_of(&dest.to_string_lossy()).into(),
                                             size: meta.len(),
                                         };
+                                        let mut live = rh.live.lock().unwrap();
+                                        live.attachments.push(att.clone());
                                         let _ = app_clone.emit(
                                             "agent:media",
                                             AgentMediaEvent {
@@ -1162,7 +1200,10 @@ pub async fn execute_prompt(
                                     }
                                 }
                                 // Show each file under the step that wrote it.
-                                for step in state.timeline.place_files(&made, "") {
+                                let placed = state.timeline.place_files(&made, "");
+                                let mut live = rh.live.lock().unwrap();
+                                live.parts.clone_from(&state.timeline.parts);
+                                for step in placed {
                                     let _ = app_clone.emit(
                                         "agent:activity",
                                         AgentActivityEvent { conversation_id: &conv_id, step: &step },
@@ -1376,8 +1417,12 @@ pub async fn execute_prompt(
                 let estimate_input = conv_service::estimate_tokens(&prompt_with_ctx);
                 let mut usage_at: Option<Instant> = None;
                 let reply = api::send(&endpoint, &model_name, &prompt_with_ctx, &turn_attachments, &handle.cancelled, |chunk, tokens| {
-                    let _ = app_clone.emit("agent:chunk", AgentChunkEvent { conversation_id: &conv_id, chunk });
                     so_far.push_str(chunk);
+                    {
+                        let mut live = handle.live.lock().unwrap();
+                        live.parts = vec![Part::Text { text: so_far.clone() }];
+                        let _ = app_clone.emit("agent:chunk", AgentChunkEvent { conversation_id: &conv_id, chunk });
+                    }
                     if usage_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
                         usage_at = Some(Instant::now());
                         let usage = if tokens.input > 0 {
@@ -1387,6 +1432,7 @@ pub async fn execute_prompt(
                         } else {
                             estimated_usage(estimate_input, &so_far)
                         };
+                        handle.live.lock().unwrap().usage = Some(usage.clone());
                         let _ = app_clone
                             .emit("agent:usage", AgentUsageEvent { conversation_id: &conv_id, usage: &usage });
                     }

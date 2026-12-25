@@ -308,6 +308,7 @@ export default function RightBar() {
                           <button
                             type="button"
                             className="mod-row-main"
+                            data-ctx-rel={g.relPath}
                             onClick={() => openChangeReview(g.relPath)}
                             title={`Review diff for ${g.relPath}`}
                           >
@@ -399,6 +400,7 @@ export default function RightBar() {
                     <button
                       type="button"
                       className="mod-row-main"
+                      data-ctx-rel={f.relPath}
                       onClick={() => openFilePreview(f.relPath)}
                       title={f.relPath}
                     >

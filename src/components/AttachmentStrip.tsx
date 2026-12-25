@@ -1,6 +1,9 @@
-import { useEffect, useState } from "react";
+import { createContext, ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  ChevronLeft,
+  ChevronRight,
   ExternalLink,
   File,
   FileAudio,
@@ -22,26 +25,23 @@ export function formatFileSize(bytes: number) {
 }
 
 export function useImagePreview(path: string | null, enabled = true) {
-  const [src, setSrc] = useState<string | null>(() => (path ? previewCache.get(path) ?? null : null));
+  const [, loaded] = useState("");
   useEffect(() => {
-    if (!enabled || !path) return;
-    if (previewCache.has(path)) {
-      setSrc(previewCache.get(path)!);
-      return;
-    }
+    if (!enabled || !path || previewCache.has(path)) return;
     let alive = true;
     api
       .attachmentPreview(path)
       .then((url) => {
         previewCache.set(path, url);
-        if (alive) setSrc(url);
+        if (alive) loaded(path);
       })
       .catch(() => {});
     return () => {
       alive = false;
     };
   }, [path, enabled]);
-  return src;
+  // Read from the cache, so a viewer moving on never shows the previous picture.
+  return path ? previewCache.get(path) ?? null : null;
 }
 
 function AttachmentIcon({ kind }: { kind: string }) {
@@ -60,22 +60,31 @@ function AttachmentIcon({ kind }: { kind: string }) {
   }
 }
 
+type Picture = { name: string; path?: string; size?: number };
+
 export function ImageLightbox({
   att,
   src,
   onClose,
+  onStep,
+  position,
 }: {
-  att: { name: string; path?: string; size?: number };
-  src: string;
+  att: Picture;
+  src: string | null;
   onClose: () => void;
+  /** Present when there are other pictures to move to. */
+  onStep?: (by: number) => void;
+  position?: string;
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
+      if (e.key === "ArrowLeft") onStep?.(-1);
+      if (e.key === "ArrowRight") onStep?.(1);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, onStep]);
 
   return (
     <motion.div
@@ -98,6 +107,7 @@ export function ImageLightbox({
       >
         <div className="lightbox-head">
           <span className="lightbox-title">
+            {position ? `${position} · ` : ""}
             {att.name}
             {att.size ? ` · ${formatFileSize(att.size)}` : ""}
           </span>
@@ -118,11 +128,118 @@ export function ImageLightbox({
             </button>
           </div>
         </div>
-        <div className="lightbox-body">
-          <img src={src} alt={att.name} />
+        <div className="lightbox-body" data-ctx-file={att.path}>
+          {onStep && (
+            <button type="button" className="gallery-arrow left" aria-label="Previous picture" onClick={() => onStep(-1)}>
+              <ChevronLeft size={18} aria-hidden="true" />
+            </button>
+          )}
+          {src ? <img src={src} alt={att.name} /> : <ImageIcon size={28} aria-hidden="true" />}
+          {onStep && (
+            <button type="button" className="gallery-arrow right" aria-label="Next picture" onClick={() => onStep(1)}>
+              <ChevronRight size={18} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </motion.div>
     </motion.div>
+  );
+}
+
+type OpenPicture = (att: Picture, src: string) => void;
+
+const GalleryContext = createContext<OpenPicture | null>(null);
+
+function Viewer({
+  images,
+  picked,
+  onPick,
+}: {
+  images: Picture[];
+  picked: { att: Picture; src: string };
+  onPick: (next: { att: Picture; src: string } | null) => void;
+}) {
+  const at = images.findIndex((a) => a.path === picked.att.path);
+  const att = at < 0 ? picked.att : images[at];
+  const loaded = useImagePreview(att.path ?? null);
+  const src = loaded ?? (att.path === picked.att.path ? picked.src : null);
+  const step =
+    at >= 0 && images.length > 1
+      ? (by: number) => {
+          const next = images[(at + by + images.length) % images.length];
+          onPick({ att: next, src: previewCache.get(next.path!) ?? "" });
+        }
+      : undefined;
+  return (
+    <ImageLightbox
+      att={att}
+      src={src || null}
+      onClose={() => onPick(null)}
+      onStep={step}
+      position={step ? `${at + 1} of ${images.length}` : undefined}
+    />
+  );
+}
+
+/**
+ * One full-size viewer for everything inside: the arrows move through `images`,
+ * wherever in the message each one is shown.
+ */
+export function ResponseGallery({ images, children }: { images: Attachment[]; children: ReactNode }) {
+  const [picked, setPicked] = useState<{ att: Picture; src: string } | null>(null);
+  const pictures = images.filter((a) => a.kind === "image");
+  return (
+    <GalleryContext.Provider value={(att, src) => setPicked({ att, src })}>
+      {children}
+      {createPortal(
+        <AnimatePresence>
+          {picked && <Viewer images={pictures} picked={picked} onPick={setPicked} />}
+        </AnimatePresence>,
+        document.body,
+      )}
+    </GalleryContext.Provider>
+  );
+}
+
+export const useOpenPicture = () => useContext(GalleryContext);
+
+/** A row of pictures that scrolls sideways, with an arrow on each side that has more. */
+function PictureRow({ children }: { children: ReactNode }) {
+  const row = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState({ left: false, right: false });
+  const measure = () => {
+    const el = row.current;
+    if (!el) return;
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setMore((m) => (m.left === left && m.right === right ? m : { left, right }));
+  };
+  useEffect(() => {
+    measure();
+    const el = row.current;
+    if (!el) return;
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  });
+  const move = (by: number) =>
+    row.current?.scrollBy({ left: by * row.current.clientWidth * 0.85, behavior: "smooth" });
+  return (
+    <div className="media-row">
+      <div className="media-gallery" ref={row} onScroll={measure}>
+        {children}
+      </div>
+      {more.left && (
+        <button type="button" className="gallery-arrow left" aria-label="Scroll pictures left" onClick={() => move(-1)}>
+          <ChevronLeft size={18} aria-hidden="true" />
+        </button>
+      )}
+      {more.right && (
+        <button type="button" className="gallery-arrow right" aria-label="Scroll pictures right" onClick={() => move(1)}>
+          <ChevronRight size={18} aria-hidden="true" />
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -135,7 +252,7 @@ function GalleryImageCard({
 }) {
   const src = useImagePreview(att.path, true);
   return (
-    <div className="media-card">
+    <div className="media-card" data-ctx-file={att.path}>
       <button
         type="button"
         className="media-card-preview"
@@ -182,7 +299,7 @@ function Thumb({
 
   if (isImg) {
     return (
-      <div className={compact ? "att-thumb compact" : "att-thumb"}>
+      <div className={compact ? "att-thumb compact" : "att-thumb"} data-ctx-file={att.path}>
         <button
           type="button"
           className="att-thumb-btn"
@@ -207,7 +324,7 @@ function Thumb({
   }
 
   return (
-    <div className={compact ? "att-chip compact" : "att-chip"}>
+    <div className={compact ? "att-chip compact" : "att-chip"} data-ctx-file={att.path}>
       <button
         type="button"
         className="att-chip-btn"
@@ -244,13 +361,15 @@ export default function AttachmentStrip({
   gallery?: boolean;
   onRemove?: (path: string) => void;
 }) {
-  const [lightbox, setLightbox] = useState<{ att: Attachment; src: string } | null>(null);
+  const [lightbox, setLightbox] = useState<{ att: Picture; src: string } | null>(null);
+  const openInGallery = useOpenPicture();
 
   if (!attachments || attachments.length === 0) return null;
 
   function handleOpen(att: Attachment, src: string | null) {
     if (att.kind === "image" && src) {
-      setLightbox({ att, src });
+      if (openInGallery) openInGallery(att, src);
+      else setLightbox({ att, src });
     } else {
       void api.attachmentOpen(att.path).catch(() => {});
     }
@@ -262,11 +381,11 @@ export default function AttachmentStrip({
   return (
     <>
       {gallery && images.length > 0 && (
-        <div className="media-gallery">
+        <PictureRow>
           {images.map((att) => (
             <GalleryImageCard key={att.path} att={att} onOpen={handleOpen} />
           ))}
-        </div>
+        </PictureRow>
       )}
 
       {files.length > 0 && (
@@ -285,7 +404,7 @@ export default function AttachmentStrip({
 
       <AnimatePresence>
         {lightbox && (
-          <ImageLightbox att={lightbox.att} src={lightbox.src} onClose={() => setLightbox(null)} />
+          <Viewer images={attachments.filter((a) => a.kind === "image")} picked={lightbox} onPick={setLightbox} />
         )}
       </AnimatePresence>
     </>
