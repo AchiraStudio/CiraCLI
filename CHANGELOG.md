@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.1 - 2026-12-25
+
+### New
+
+- Right-click a picture or file to **Copy image**, **Copy file**, **Copy path**, or open it.
+- A reply's pictures sit in one row with arrows, and the full-size view moves through them with the arrows or your keyboard.
+- Queued messages are saved when CiraCLI closes. They come back paused, so nothing is sent until you say so.
+
+### Fixed
+
+- Reloading the window hid a task that was still running. It now comes back with the reply so far and its Stop button.
+
 ## 0.2.0 - 2026-12-18
 
 ### Fixed
