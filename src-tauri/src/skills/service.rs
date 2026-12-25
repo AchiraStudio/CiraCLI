@@ -19,6 +19,7 @@ pub struct Skill {
     pub source_path: String,
     pub enabled: bool,
     pub targets: Vec<String>,
+    pub supporting_files: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -70,6 +71,7 @@ fn map_skill(row: &Row<'_>) -> rusqlite::Result<Skill> {
         source_path: row.get(10)?,
         enabled: row.get::<_, i64>(11)? != 0,
         targets: serde_json::from_str(&targets_json).unwrap_or_default(),
+        supporting_files: Vec::new(),
         created_at: row.get(13)?,
         updated_at: row.get(14)?,
     })
@@ -222,6 +224,14 @@ pub fn set_targets(conn: &Connection, id: &str, targets: Vec<String>) -> AppResu
     conn.execute(
         "UPDATE skills SET targets=?2, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
         params![id, json],
+    )?;
+    get(conn, id)
+}
+
+pub fn touch(conn: &Connection, id: &str) -> AppResult<Skill> {
+    conn.execute(
+        "UPDATE skills SET updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
+        [id],
     )?;
     get(conn, id)
 }

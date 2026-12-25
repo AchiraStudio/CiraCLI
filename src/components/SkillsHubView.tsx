@@ -19,13 +19,14 @@ import {
   X,
 } from "lucide-react";
 import { api, errorMessage, Skill, SkillSyncPreviewItem } from "../api";
+import SkillFilesPanel from "./SkillFilesPanel";
 import SkillTools from "./SkillTools";
 import CustomSelect from "./CustomSelect";
 import { usePick } from "../store";
 import { listItem, rise } from "../ui/motion";
 
 export default function SkillsHubView() {
-  const { providers, skills, skillDirs, discoveredSkills, selectedProjectId, upsertSkill, toggleSkill, setSkillTargets, removeSkill, importDiscoveredSkills, importSkillFromPath, addSkillDir, removeSkillDir, syncSkillsToClis, refreshSkills, showError } = usePick("providers", "skills", "skillDirs", "discoveredSkills", "selectedProjectId", "upsertSkill", "toggleSkill", "setSkillTargets", "removeSkill", "importDiscoveredSkills", "importSkillFromPath", "addSkillDir", "removeSkillDir", "syncSkillsToClis", "refreshSkills", "showError");
+  const { providers, skills, skillDirs, discoveredSkills, selectedProjectId, upsertSkill, toggleSkill, setSkillTargets, removeSkill, importDiscoveredSkills, importSkillFromPath, addSkillDir, removeSkillDir, syncSkillsToClis, refreshSkills, replaceSkill, showError } = usePick("providers", "skills", "skillDirs", "discoveredSkills", "selectedProjectId", "upsertSkill", "toggleSkill", "setSkillTargets", "removeSkill", "importDiscoveredSkills", "importSkillFromPath", "addSkillDir", "removeSkillDir", "syncSkillsToClis", "refreshSkills", "replaceSkill", "showError");
 
   const clis = providers.map((p) => ({ id: p.id, label: p.name }));
 
@@ -142,7 +143,7 @@ export default function SkillsHubView() {
       const chosen = await open({
         directory: true,
         multiple: false,
-        title: "Import custom skill folder (containing SKILL.md)",
+        title: "Import skill folder (SKILL.md + references, scripts, and subfolders)",
       });
       if (typeof chosen === "string") {
         await importSkillFromPath(chosen, "global");
@@ -207,7 +208,7 @@ export default function SkillsHubView() {
             <FolderPlus size={14} aria-hidden="true" />
             <span>Add Folder</span>
           </button>
-          <button type="button" className="btn-ghost" onClick={handleImportSkillFolder} title="Import a skill folder from disk">
+          <button type="button" className="btn-ghost" onClick={handleImportSkillFolder} title="Import a skill folder with SKILL.md and supporting subfolders">
             <FolderOpen size={14} aria-hidden="true" />
             <span>Import Folder</span>
           </button>
@@ -252,6 +253,9 @@ export default function SkillsHubView() {
                     <div className="unified-title">
                       <strong>{item.target}</strong>
                       <span className="tiny-tag">{item.skillNames.length} skills</span>
+                      {item.supportingFileCount > 0 && (
+                        <span className="tiny-tag">+{item.supportingFileCount} files</span>
+                      )}
                       {item.existingCount > 0 && (
                         <span className="tiny-tag">{item.existingCount} will update</span>
                       )}
@@ -482,6 +486,9 @@ export default function SkillsHubView() {
                           <strong>{s.name}</strong>
                           <span className="tiny-tag">{s.scope}</span>
                           {s.sourceCli !== "ciracli" && <span className="tiny-tag">{s.sourceCli}</span>}
+                          {s.supportingFiles && s.supportingFiles.length > 0 && (
+                            <span className="tiny-tag">+{s.supportingFiles.length} files</span>
+                          )}
                         </div>
                         <div className="desc-sub">
                           {s.description || s.instructions.slice(0, 120)}
@@ -550,7 +557,7 @@ export default function SkillsHubView() {
                           })}
                         </div>
                         {s.sourcePath && <div className="mono-sub">Source: {s.sourcePath}</div>}
-                        <pre className="skill-preview-pre">{s.instructions}</pre>
+                        <SkillFilesPanel skill={s} onSkillUpdated={replaceSkill} />
                         <SkillTools skill={s} />
                       </div>
                     )}
