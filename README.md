@@ -23,7 +23,7 @@ CiraCode, a full editor with that chat in its sidebar.
 ![CiraCLI in Chat mode: chats on the left, a reply with an image in the middle, context and usage on the right](docs/images/chat.png)
 
 - **Any agent, in a project or on its own.** Attachments in, pictures out, each tool step shown
-  as it happens, with what it made right under it. Fork a chat or hand it to another agent.
+  as it happens, with what it made right under it. Fork a chat or hand it to another agent. Queue follow-ups, or schedule a message for a date and time.
 - **See what you send.** Pin files, exclude paths, switch context layers off, edit the summary.
   Long chats compact themselves and keep your request and unfinished work.
 - **Watch the meter.** Context, input, cached and output tokens, cost and usage limits, live

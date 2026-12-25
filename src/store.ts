@@ -44,6 +44,7 @@ import {
 import { modelFor, saveChoice, savedChoices } from "./models";
 import { CiraCodeStatus, contextBlock, ContextKey, EditorContext, samePath } from "./ide";
 import { isAssistant, isRemote } from "./remote-bridge";
+import { checkSchedule, readScheduled, saveScheduled, ScheduledMessage } from "./schedule";
 import { tools } from "./tools-api";
 
 export type CenterView = "chat" | "files" | "terminal" | "tasks" | "mcp" | "skills" | "models" | "settings";
@@ -288,6 +289,11 @@ interface State {
   removeQueuedMessage: (conversationId: string, id: string) => void;
   clearQueuedMessages: (conversationId: string) => void;
   dispatchNextQueued: (conversationId: string) => Promise<void>;
+  scheduled: ScheduledMessage[];
+  scheduleMessage: (prompt: string, attachments: Attachment[], at: number) => Promise<boolean>;
+  updateScheduled: (id: string, patch: Partial<ScheduledMessage>) => void;
+  removeScheduled: (id: string) => void;
+  sendScheduled: (id: string) => Promise<void>;
   cancelRun: (conversationId?: string) => Promise<void>;
   trackFile: (relPath: string, action?: string) => Promise<void>;
   openFilePreview: (relPath: string) => Promise<void>;
@@ -478,6 +484,21 @@ export const useStore = create<State>((set, get) => {
     } else {
       set({ projectKnowledge: [], gitCheckpoints: [] });
     }
+  };
+
+  let lastScheduleCheck = 0;
+  const runSchedule = () => {
+    const now = Date.now();
+    const { scheduled, activeRuns } = get();
+    const { missed, due } = checkSchedule(scheduled, now, lastScheduleCheck, (id) => Boolean(activeRuns[id]));
+    lastScheduleCheck = now;
+    if (missed.size > 0) {
+      set({
+        scheduled: scheduled.map((m) => (missed.has(m.id) ? { ...m, missed: true } : m)),
+        notice: `${missed.size} scheduled ${missed.size === 1 ? "message was" : "messages were"} missed and not sent.`,
+      });
+    }
+    for (const m of due) void get().sendScheduled(m.id);
   };
 
   /** Streamed text waiting to be drawn, by conversation. */
@@ -1076,6 +1097,9 @@ export const useStore = create<State>((set, get) => {
         set({ bootstrapping: false });
         if (isRemote || following) return;
         following = true;
+        // Only the desktop window sends, so nothing is ever sent twice.
+        runSchedule();
+        setInterval(runSchedule, 10_000);
         useStore.subscribe((s) => {
           remember(
             LAYOUT_KEY,
@@ -1255,6 +1279,7 @@ export const useStore = create<State>((set, get) => {
       guard(async () => {
         await api.conversationDelete(id);
         get().clearQueuedMessages(id);
+        set((s) => ({ scheduled: s.scheduled.filter((m) => m.conversationId !== id) }));
         const { selectedProjectId, selectedConversationId } = get();
         if (selectedConversationId === id) {
           set({ selectedConversationId: null });
@@ -1539,6 +1564,64 @@ export const useStore = create<State>((set, get) => {
       });
     },
 
+    scheduled: isRemote ? [] : readScheduled(),
+
+    scheduleMessage: async (prompt, attachments, at) => {
+      const clean = prompt.trim();
+      if (!clean && attachments.length === 0) return false;
+      const { activeProvider, activeModel, chatMode } = get();
+      const title = (clean || attachments[0].name).replace(/\s+/g, " ").slice(0, 48);
+      try {
+        let id = get().selectedConversationId;
+        if (!id) {
+          id = await createConversation();
+          await api.conversationUpdate(id, { title });
+          set({ conversations: await api.conversationList(get().selectedProjectId) });
+        }
+        const chat = get().conversations.find((c) => c.id === id)?.title;
+        const item: ScheduledMessage = {
+          id: crypto.randomUUID(),
+          conversationId: id,
+          chat: chat && chat !== "New chat" ? chat : title,
+          prompt: clean,
+          attachments,
+          provider: activeProvider,
+          model: activeModel,
+          mode: chatMode,
+          at,
+        };
+        set((s) => ({ scheduled: [...s.scheduled, item] }));
+        return true;
+      } catch (e) {
+        set({ error: errorMessage(e) });
+        return false;
+      }
+    },
+
+    updateScheduled: (id, patch) =>
+      set((s) => ({ scheduled: s.scheduled.map((m) => (m.id === id ? { ...m, ...patch } : m)) })),
+
+    removeScheduled: (id) => set((s) => ({ scheduled: s.scheduled.filter((m) => m.id !== id) })),
+
+    sendScheduled: async (id) => {
+      const item = get().scheduled.find((m) => m.id === id);
+      if (!item) return;
+      if (get().activeRuns[item.conversationId]) {
+        set({ notice: "That chat is still working. Try again when it finishes." });
+        return;
+      }
+      // Removed first, so the next look at the clock cannot send it again.
+      get().removeScheduled(id);
+      const { ok } = await get().sendPrompt(item.prompt, item.attachments, {
+        conversationId: item.conversationId,
+        provider: item.provider,
+        model: item.model,
+        mode: item.mode,
+      });
+      // A send that failed is kept, for the user to try again.
+      if (!ok) set((s) => ({ scheduled: [...s.scheduled, { ...item, missed: true }] }));
+    },
+
     cancelRun: async (conversationId) => {
       const id = conversationId ?? get().selectedConversationId;
       if (id) await api.agentRunCancel(id).catch(() => {});
@@ -1708,4 +1791,5 @@ export const useStore = create<State>((set, get) => {
 
 useStore.subscribe((s, previous) => {
   if (s.messageQueues !== previous.messageQueues) remember(QUEUE_KEY, JSON.stringify(s.messageQueues));
+  if (!isRemote && s.scheduled !== previous.scheduled) saveScheduled(s.scheduled);
 });

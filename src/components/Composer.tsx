@@ -5,6 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   ArrowUp,
   AtSign,
+  CalendarClock,
   Camera,
   ChevronDown,
   FileText,
@@ -27,6 +28,7 @@ import { formatContext, providerLabel, modePolicy } from "../labels";
 import { spring } from "../ui/motion";
 import AttachmentStrip from "./AttachmentStrip";
 import ContextChips from "./ContextChips";
+import { ScheduleForm } from "./ScheduledMessages";
 
 const MODES: { id: ChatMode; label: string; hint: string; Icon: typeof Pencil }[] = [
   { id: "chat", label: "Accept Edits", hint: "Normal turn, the agent may edit files", Icon: Pencil },
@@ -41,6 +43,7 @@ interface Props {
   addAttachments: (items: Attachment[]) => void;
   removeAttachment: (path: string) => void;
   onSubmit: () => void;
+  onSchedule: (at: number) => void;
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -63,6 +66,7 @@ export default function Composer({
   addAttachments,
   removeAttachment,
   onSubmit,
+  onSchedule,
 }: Props) {
   const { selectedProjectId, providers, activeProvider, activeModel, chatMode, activeRuns, selectedConversationId, mcpServers, skills, discoveredSkills, centerView, setModelModalOpen, setRemoteModalOpen, setChatMode, newChat, cancelRun, setCenterView, setRightOpen, trackFile, showError, compactNow, setNewTaskOpen } = usePick("selectedProjectId", "providers", "activeProvider", "activeModel", "chatMode", "activeRuns", "selectedConversationId", "mcpServers", "skills", "discoveredSkills", "centerView", "setModelModalOpen", "setRemoteModalOpen", "setChatMode", "newChat", "cancelRun", "setCenterView", "setRightOpen", "trackFile", "showError", "compactNow", "setNewTaskOpen");
 
@@ -71,6 +75,7 @@ export default function Composer({
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [urlInput, setUrlInput] = useState("");
+  const [scheduleOpen, setScheduleOpen] = useState(false);
   const [attaching, setAttaching] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [files, setFiles] = useState<FileEntry[]>([]);
@@ -185,7 +190,7 @@ export default function Composer({
   }, [selectedConversationId, selectedProjectId]);
 
   useEffect(() => {
-    if (!menuOpen && !attachOpen) return;
+    if (!menuOpen && !attachOpen && !scheduleOpen) return;
     if (menuOpen) {
       setFiles([]);
       if (selectedProjectId) {
@@ -198,12 +203,14 @@ export default function Composer({
       if (e.key !== "Escape") return;
       setMenuOpen(false);
       setAttachOpen(false);
+      setScheduleOpen(false);
       inputRef.current?.focus();
     };
     const onDown = (e: MouseEvent) => {
       if (!boxRef.current?.contains(e.target as Node)) {
         setMenuOpen(false);
         setAttachOpen(false);
+        setScheduleOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -212,7 +219,7 @@ export default function Composer({
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("mousedown", onDown);
     };
-  }, [menuOpen, attachOpen, selectedProjectId]);
+  }, [menuOpen, attachOpen, scheduleOpen, selectedProjectId]);
 
   // Files dragged in from Explorer. The page reads them itself: letting Tauri do
   // it would stop dragging from working inside CiraCode.
@@ -426,6 +433,26 @@ export default function Composer({
           </motion.div>
         )}
 
+        {scheduleOpen && hasContent && (
+          <motion.div
+            className="mention-popover schedule-popover"
+            role="group"
+            aria-label="Schedule this message"
+            initial={{ opacity: 0, y: 8, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 6, transition: { duration: 0.1 } }}
+            transition={spring}
+          >
+            <div className="popover-label">Send later</div>
+            <ScheduleForm
+              onPick={(at) => {
+                setScheduleOpen(false);
+                onSchedule(at);
+              }}
+            />
+          </motion.div>
+        )}
+
         {attachOpen && (
           <motion.div
             className="mention-popover attach-popover"
@@ -536,6 +563,7 @@ export default function Composer({
             className="composer-plus"
             onClick={() => {
               setAttachOpen(false);
+              setScheduleOpen(false);
               setMenuOpen((v) => !v);
             }}
             aria-label="Add a tool or file"
@@ -550,6 +578,7 @@ export default function Composer({
             className={attachOpen || attachments.length > 0 ? "composer-plus on" : "composer-plus"}
             onClick={() => {
               setMenuOpen(false);
+              setScheduleOpen(false);
               setAttachOpen((v) => !v);
             }}
             aria-label="Attach files, screenshot or link"
@@ -559,6 +588,24 @@ export default function Composer({
           >
             <Paperclip size={15} aria-hidden="true" />
           </button>
+
+          {!isRemote && (
+            <button
+              type="button"
+              className={scheduleOpen ? "composer-plus schedule on" : "composer-plus schedule"}
+              onClick={() => {
+                setMenuOpen(false);
+                setAttachOpen(false);
+                setScheduleOpen((v) => !v);
+              }}
+              aria-label="Send later"
+              title={hasContent ? "Send later, at a date and time" : "Type a message to schedule it"}
+              aria-expanded={scheduleOpen && hasContent}
+              disabled={!hasContent}
+            >
+              <CalendarClock size={15} aria-hidden="true" />
+            </button>
+          )}
 
           <button
             type="button"

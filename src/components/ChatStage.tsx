@@ -35,6 +35,7 @@ import { providerLabel } from "../labels";
 import { rise, softSpring, spring } from "../ui/motion";
 import AttachmentStrip, { ResponseGallery } from "./AttachmentStrip";
 import Composer from "./Composer";
+import ScheduledMessages from "./ScheduledMessages";
 import QueuedMessages from "./QueuedMessages";
 import Markdown from "./Markdown";
 import Timeline, { unplacedFiles } from "./Timeline";
@@ -461,6 +462,16 @@ export default function ChatStage() {
     }
   }
 
+  const { scheduleMessage } = usePick("scheduleMessage");
+  async function schedule(at: number) {
+    const text = draft;
+    const atts = attachments;
+    if (await scheduleMessage(text, atts, at)) {
+      setDraft("");
+      setPendingFiles((p) => ({ ...p, [draftKey]: [] }));
+    }
+  }
+
   const starters = project ? PROJECT_STARTERS : GENERAL_STARTERS;
   const recent = projects.slice(0, 3);
 
@@ -633,6 +644,7 @@ export default function ChatStage() {
         {selectedConversationId && (
           <QueuedMessages conversationId={selectedConversationId} working={working} />
         )}
+        <ScheduledMessages conversationId={selectedConversationId} />
         <Composer
           draft={draft}
           setDraft={setDraft}
@@ -640,6 +652,7 @@ export default function ChatStage() {
           addAttachments={addAttachments}
           removeAttachment={removeAttachment}
           onSubmit={submit}
+          onSchedule={schedule}
         />
       </motion.div>
 
